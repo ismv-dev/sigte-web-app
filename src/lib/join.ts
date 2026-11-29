@@ -1,10 +1,12 @@
 import { z } from "zod";
 import type { JoinPolicy, Prisma, RegistrationForm } from "@prisma/client";
 import { jsonError, planError } from "./api";
-import { auditData } from "./audit";
+import { recordAudit } from "./audit";
+import { maskEmail } from "./masking";
 import { memberByCredential } from "./members";
 import { limitBlock } from "./plan";
 import { prisma } from "./prisma";
+import { rutIndexFor } from "./pii";
 import { formatRut, isValidRut } from "./rut";
 
 export const staffFields = {
@@ -114,10 +116,12 @@ export async function seatBlock(org: JoinOrganization, credentialId: string | nu
   return limited ? planError(limited) : null;
 }
 
-export async function rutBlock(rut: string | null, currentRut: string | null | undefined) {
+/** Fase 5: el RUT se compara por su índice ciego, nunca en claro. */
+export async function rutBlock(rut: string | null, currentRutIndex: string | null | undefined) {
   if (!rut) return null;
-  if (currentRut) return currentRut === rut ? null : jsonError(409, "El RUT no coincide con el de tu cuenta");
-  const owner = await prisma.user.findUnique({ where: { rut }, select: { id: true } });
+  const index = rutIndexFor(rut);
+  if (currentRutIndex) return currentRutIndex === index ? null : jsonError(409, "El RUT no coincide con el de tu cuenta");
+  const owner = await prisma.user.findUnique({ where: { rutIndex: index }, select: { id: true } });
   return owner ? jsonError(409, "El RUT ya está registrado") : null;
 }
 
@@ -179,18 +183,16 @@ export async function addMember(
   if (pending) {
     await notifyAdmins(tx, org.id, {
       title: "Nueva solicitud de ingreso",
-      message: `${person.name} (${person.email}) pidió unirse a la organización. Revísala en Solicitudes.`,
+      message: `${person.name} (${maskEmail(person.email)}) pidió unirse a la organización. Revísala en Solicitudes.`,
     });
   } else {
-    await tx.auditLog.create({
-      data: auditData({
-        organizationId: org.id,
-        actor: { sub: person.id, name: person.name },
-        action: "CREATE",
-        entity: "USER",
-        entityId: person.id,
-        detail: { email: person.email, role: "USER" },
-      }),
+    await recordAudit(tx, {
+      organizationId: org.id,
+      actor: { sub: person.id, name: person.name },
+      action: "CREATE",
+      entity: "USER",
+      entityId: person.id,
+      detail: { userId: person.id, email: maskEmail(person.email), role: "USER" },
     });
   }
   return { pending };

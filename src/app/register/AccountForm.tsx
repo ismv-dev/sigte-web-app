@@ -5,12 +5,14 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { I } from "@/components/Icon";
 import { Card, ProductBrand } from "@/components/ui-system";
+import { Turnstile, useCaptcha } from "@/components/Turnstile";
 
 export function AccountForm({ next, email }: { next: string | null; email: string }) {
   const router = useRouter();
   const [form, setForm] = useState({ name: "", phone: "", email, password: "" });
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const captcha = useCaptcha();
 
   function set(key: keyof typeof form, value: string) {
     setForm((f) => ({ ...f, [key]: value }));
@@ -30,10 +32,11 @@ export function AccountForm({ next, email }: { next: string | null; email: strin
       const res = await fetch("/api/auth/account", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify({ ...form, ...captcha.payload }),
       });
       const data = await res.json();
       if (!res.ok) {
+        captcha.observe(data);
         setError(data.issues?.[0]?.message ?? data.error ?? "No se pudo crear la cuenta");
         return;
       }
@@ -121,7 +124,8 @@ export function AccountForm({ next, email }: { next: string | null; email: strin
             </div>
           )}
 
-          <button className="btn primary block" type="submit" disabled={loading || !canSubmit}>
+          {captcha.required && <Turnstile key={captcha.key} action="signup" onToken={captcha.onToken} />}
+          <button className="btn primary block" type="submit" disabled={loading || !canSubmit || (captcha.required && !captcha.token)}>
             <I name="userCheck" size={18} /> {loading ? "Creando…" : "Crear mi cuenta"}
           </button>
         </form>

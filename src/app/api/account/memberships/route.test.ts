@@ -14,7 +14,7 @@ vi.mock("@/lib/prisma", async () => {
       user: { findUnique: vi.fn().mockResolvedValue(null), update: vi.fn().mockResolvedValue({}) },
       membership: {
         findUnique: vi.fn().mockResolvedValue(null),
-        findMany: vi.fn().mockResolvedValue([{ userId: "admin-a" }]),
+        findMany: vi.fn().mockResolvedValue([{ userId: "1806ef2b-fe38-460e-85e3-7dd0c2aa14eb" }]),
         count: vi.fn().mockResolvedValue(0),
         create: vi.fn().mockResolvedValue({}),
         update: vi.fn().mockResolvedValue({}),
@@ -29,7 +29,8 @@ import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { verifyToken } from "@/lib/jwt";
 import { POST } from "./route";
-import { ORG_A, accountRequest, auditedIn, params } from "@/test/tenant";
+import { readRut, rutIndexFor } from "@/lib/pii";
+import { ORG_A, PERSON, accountRequest, auditedIn, params } from "@/test/tenant";
 
 const ORG = {
   id: ORG_A,
@@ -93,10 +94,10 @@ describe("POST /api/account/memberships", () => {
       expect.objectContaining({ where: { slug: "org-a-slug" } })
     );
     expect(prisma.membership.create).toHaveBeenCalledWith({
-      data: { userId: "persona-1", organizationId: ORG_A, role: "USER", status: "PENDING", active: false },
+      data: { userId: PERSON, organizationId: ORG_A, role: "USER", status: "PENDING", active: false },
     });
     expect(prisma.notification.createMany).toHaveBeenCalledWith({
-      data: [expect.objectContaining({ organizationId: ORG_A, userId: "admin-a" })],
+      data: [expect.objectContaining({ organizationId: ORG_A, userId: "1806ef2b-fe38-460e-85e3-7dd0c2aa14eb" })],
     });
     expect(prisma.auditLog.create).not.toHaveBeenCalled();
     expect(await cookieSet()).not.toHaveBeenCalled();
@@ -107,12 +108,12 @@ describe("POST /api/account/memberships", () => {
     const res = await join();
     expect(await res.json()).toMatchObject({ pending: false, home: "/user" });
     expect(prisma.membership.create).toHaveBeenCalledWith({
-      data: { userId: "persona-1", organizationId: ORG_A, role: "USER", status: "ACTIVE", active: true },
+      data: { userId: PERSON, organizationId: ORG_A, role: "USER", status: "ACTIVE", active: true },
     });
     expect(prisma.auditLog.create).toHaveBeenCalledWith(auditedIn(ORG_A, "CREATE", "USER"));
-    expect(prisma.user.update).toHaveBeenCalledWith({ where: { id: "persona-1" }, data: { lastOrganizationId: ORG_A } });
+    expect(prisma.user.update).toHaveBeenCalledWith({ where: { id: PERSON }, data: { lastOrganizationId: ORG_A } });
     const [, token] = (await cookieSet()).mock.calls[0];
-    expect(await verifyToken(token as string)).toMatchObject({ sub: "persona-1", organizationId: ORG_A, role: "USER" });
+    expect(await verifyToken(token as string)).toMatchObject({ sub: PERSON, organizationId: ORG_A, role: "USER" });
   });
 
   it("con ingreso abierto respeta el tope de usuarios del plan", async () => {
@@ -146,27 +147,27 @@ describe("POST /api/account/memberships", () => {
   it("busca la membresía previa solo de la persona de la sesión en esa organización", async () => {
     await join();
     expect(prisma.membership.findUnique).toHaveBeenCalledWith({
-      where: { userId_organizationId: { userId: "persona-1", organizationId: ORG_A } },
+      where: { userId_organizationId: { userId: PERSON, organizationId: ORG_A } },
       select: { id: true, status: true },
     });
   });
 
   it("no repite una solicitud pendiente ni se une dos veces", async () => {
-    vi.mocked(prisma.membership.findUnique).mockResolvedValue({ id: "mbr-1", status: "PENDING" } as never);
+    vi.mocked(prisma.membership.findUnique).mockResolvedValue({ id: "35531548-e3e1-5e0d-ac17-ca45c398f9fc", status: "PENDING" } as never);
     expect((await join()).status).toBe(409);
-    vi.mocked(prisma.membership.findUnique).mockResolvedValue({ id: "mbr-1", status: "ACTIVE" } as never);
+    vi.mocked(prisma.membership.findUnique).mockResolvedValue({ id: "35531548-e3e1-5e0d-ac17-ca45c398f9fc", status: "ACTIVE" } as never);
     expect((await join()).status).toBe(409);
     expect(prisma.membership.create).not.toHaveBeenCalled();
     expect(prisma.membership.update).not.toHaveBeenCalled();
   });
 
   it("tras un rechazo vuelve a solicitar sobre la misma membresía", async () => {
-    vi.mocked(prisma.membership.findUnique).mockResolvedValue({ id: "mbr-1", status: "REJECTED" } as never);
+    vi.mocked(prisma.membership.findUnique).mockResolvedValue({ id: "35531548-e3e1-5e0d-ac17-ca45c398f9fc", status: "REJECTED" } as never);
     const res = await join();
     expect(res.status).toBe(201);
     expect(prisma.membership.create).not.toHaveBeenCalled();
     expect(prisma.membership.update).toHaveBeenCalledWith({
-      where: { id: "mbr-1" },
+      where: { id: "35531548-e3e1-5e0d-ac17-ca45c398f9fc" },
       data: expect.objectContaining({ role: "USER", status: "PENDING", active: false }),
     });
   });
@@ -176,7 +177,11 @@ describe("POST /api/account/memberships", () => {
     expect((await join()).status).toBe(400);
     const res = await join(student);
     expect(res.status).toBe(201);
-    expect(prisma.user.update).toHaveBeenCalledWith({ where: { id: "persona-1" }, data: { rut: "12.345.678-5" } });
+    // Fase 5: el RUT queda cifrado con su índice ciego, nunca en claro.
+    const update = vi.mocked(prisma.user.update).mock.calls[0][0] as unknown as { where: { id: string }; data: { rutCipher: string; rutIndex: string } };
+    expect(update.where).toEqual({ id: PERSON });
+    expect(update.data.rutIndex).toBe(rutIndexFor("12.345.678-5"));
+    expect(readRut({ id: PERSON, rutCipher: update.data.rutCipher })).toBe("12.345.678-5");
     expect(prisma.membership.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ userType: "STUDENT", career: "Ingeniería", status: "PENDING" }),
     });
@@ -184,8 +189,8 @@ describe("POST /api/account/memberships", () => {
 
   it("el RUT tiene que coincidir con el de la cuenta y no puede ser de otra persona", async () => {
     withOrg({ registrationForm: "ACADEMIC" });
-    expect((await join(student, { rut: "11.111.111-1" })).status).toBe(409);
-    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({ id: "otra" } as never);
+    expect((await join(student, { rutIndex: rutIndexFor("11.111.111-1") })).status).toBe(409);
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({ id: "6c2e8f14-3a7b-4d9e-b5c1-8f0a2d4e6b93" } as never);
     expect((await join(student)).status).toBe(409);
     expect(prisma.membership.create).not.toHaveBeenCalled();
   });
@@ -203,7 +208,7 @@ describe("POST /api/account/memberships", () => {
   it("revisa la credencial repetida dentro de la organización", async () => {
     withOrg({ registrationForm: "ACADEMIC" });
     vi.mocked(prisma.membership.findUnique).mockImplementation((async (args: { where: Record<string, unknown> }) =>
-      args.where.organizationId_credentialId ? { id: "mbr-otro", userId: "otro" } : null) as never);
+      args.where.organizationId_credentialId ? { id: "ed2a3ef0-b5ac-5f36-bbb9-0f18e66f9376", userId: "otro" } : null) as never);
     const res = await join({ ...student, credentialId: "C-1" });
     expect(res.status).toBe(409);
     expect(prisma.membership.findUnique).toHaveBeenCalledWith({

@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { idParam } from "@/lib/ids";
 import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/auth";
 import { jsonError, parseJson, withPlatform } from "@/lib/api";
-import { auditData } from "@/lib/audit";
+import { recordAudit } from "@/lib/audit";
 import { createOrganization, slugSchema } from "@/lib/organizations";
 import { usageByOrganization } from "@/lib/usage";
+import { maskEmail } from "@/lib/masking";
 
 export const GET = withPlatform(async () => {
   const [organizations, usage] = await Promise.all([
@@ -32,7 +34,7 @@ const createSchema = z.object({
   name: z.string().min(2),
   displayName: z.string().min(2),
   slug: slugSchema,
-  planId: z.string().min(1),
+  planId: idParam,
   admin: z.object({
     name: z.string().min(2),
     email: z.string().email(),
@@ -64,25 +66,21 @@ export const POST = withPlatform(async (req, { session }) => {
       planId: plan.id,
       admin: { name: data.admin.name, email, passwordHash },
     });
-    await tx.auditLog.createMany({
-      data: [
-        auditData({
-          organizationId: created.organization.id,
-          actor: session,
-          action: "CREATE",
-          entity: "ORGANIZATION",
-          entityId: created.organization.id,
-          detail: { slug: data.slug, plan: plan.code },
-        }),
-        auditData({
-          organizationId: created.organization.id,
-          actor: session,
-          action: "CREATE",
-          entity: "USER",
-          entityId: created.admin.id,
-          detail: { email, role: "ADMIN" },
-        }),
-      ],
+    await recordAudit(tx, {
+      organizationId: created.organization.id,
+      actor: session,
+      action: "CREATE",
+      entity: "ORGANIZATION",
+      entityId: created.organization.id,
+      detail: { slug: data.slug, plan: plan.code },
+    });
+    await recordAudit(tx, {
+      organizationId: created.organization.id,
+      actor: session,
+      action: "CREATE",
+      entity: "USER",
+      entityId: created.admin.id,
+      detail: { userId: created.admin.id, email: maskEmail(email), role: "ADMIN" },
     });
     return created;
   });

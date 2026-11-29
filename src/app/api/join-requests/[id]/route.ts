@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { jsonError, parseJson, planError, withTenant } from "@/lib/api";
-import { auditData } from "@/lib/audit";
+import { recordAudit } from "@/lib/audit";
+import { maskEmail } from "@/lib/masking";
 import { limitBlock } from "@/lib/plan";
 
 const schema = z.object({ action: z.enum(["approve", "reject"]) });
@@ -41,15 +42,13 @@ export const PATCH = withTenant<{ id: string }>(
           },
         });
       }
-      await tx.auditLog.create({
-        data: auditData({
-          organizationId,
-          actor: session,
-          action: approve ? "CREATE" : "UPDATE",
-          entity: "USER",
-          entityId: request.userId,
-          detail: { email: request.user.email, request: approve ? "ACCEPTED" : "REJECTED" },
-        }),
+      await recordAudit(tx, {
+        organizationId,
+        actor: session,
+        action: approve ? "CREATE" : "UPDATE",
+        entity: "USER",
+        entityId: request.userId,
+        detail: { userId: request.userId, email: maskEmail(request.user.email), request: approve ? "ACCEPTED" : "REJECTED" },
       });
     });
     return NextResponse.json({ ok: true, status: approve ? "ACTIVE" : "REJECTED" });

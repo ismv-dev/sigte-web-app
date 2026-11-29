@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { jsonError, parseJson, withTenant } from "@/lib/api";
-import { auditData } from "@/lib/audit";
+import { recordAudit, sealInfraction } from "@/lib/audit";
+import { maskedPlateOf } from "@/lib/pii";
 
 const patchSchema = z.object({
   status: z.enum(["OPEN", "ACKNOWLEDGED", "RESOLVED", "DISMISSED"]),
@@ -17,7 +18,7 @@ export const PATCH = withTenant<{ id: string }>(
 
     const infraction = await prisma.infraction.findFirst({
       where: { id: params.id, organizationId: session.organizationId },
-      include: { vehicle: { select: { plate: true } } },
+      include: { vehicle: { select: { id: true, plateCipher: true } } },
     });
     if (!infraction) return jsonError(404, "Infracción no encontrada");
 
@@ -31,28 +32,28 @@ export const PATCH = withTenant<{ id: string }>(
     }
 
     const closes = session.role !== "USER" && (status === "RESOLVED" || status === "DISMISSED");
-    const update = prisma.infraction.update({
-      where: { id: infraction.id },
-      data: closes
-        ? { status, resolvedById: session.sub, resolvedAt: new Date(), ...(resolution ? { resolution } : {}) }
-        : { status },
-    });
-
-    if (!closes) return NextResponse.json({ infraction: await update });
-
-    const [updated] = await prisma.$transaction([
-      update,
-      prisma.auditLog.create({
-        data: auditData({
+    // Cada cambio de estado sella el nuevo digest de la fila (Fase 3); solo cambian
+    // status y resolución: el trigger impide tocar los campos probatorios.
+    const updated = await prisma.$transaction(async (tx) => {
+      const row = await tx.infraction.update({
+        where: { id: infraction.id },
+        data: closes
+          ? { status, resolvedById: session.sub, resolvedAt: new Date(), ...(resolution ? { resolution } : {}) }
+          : { status },
+      });
+      await sealInfraction(tx, row, "INFRACTION_STATUS_CHANGED", session.sub);
+      if (closes) {
+        await recordAudit(tx, {
           organizationId: session.organizationId,
           actor: session,
           action: "RESOLVE",
           entity: "INFRACTION",
           entityId: infraction.id,
-          detail: { plate: infraction.vehicle.plate, status },
-        }),
-      }),
-    ]);
+          detail: { vehicleId: infraction.vehicleId, plate: maskedPlateOf(infraction.vehicle), status },
+        });
+      }
+      return row;
+    });
     return NextResponse.json({ infraction: updated });
   },
   { roles: ["USER", "GUARD", "ADMIN"], feature: "INFRACTIONS" }

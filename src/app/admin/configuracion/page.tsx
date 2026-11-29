@@ -7,6 +7,8 @@ import { Card, OrgBrand } from "@/components/ui-system";
 import { I } from "@/components/Icon";
 import { HEX_COLOR, readableOnWhite } from "@/lib/color";
 import { orgTheme } from "@/lib/theme";
+import { useFeature } from "@/components/PlanContext";
+import { LprDevicesCard } from "@/components/LprDevicesCard";
 
 type RegistrationForm = "BASIC" | "ACADEMIC";
 
@@ -82,6 +84,7 @@ function validLogo(value: string) {
 
 export default function AdminSettings() {
   const router = useRouter();
+  const lpr = useFeature("LPR");
   const [settings, setSettings] = useState<Settings | null>(null);
   const [form, setForm] = useState<Form | null>(null);
   const [saving, setSaving] = useState(false);
@@ -158,6 +161,7 @@ export default function AdminSettings() {
   }
 
   return (
+    <>
     <form onSubmit={save} className="app-page" style={{ display: "grid", gap: 20, maxWidth: 980 }}>
       <div>
         <h1 style={{ fontFamily: "var(--ff-display)", fontSize: 24 }}>Configuración</h1>
@@ -461,5 +465,11 @@ export default function AdminSettings() {
         </button>
       </div>
     </form>
+    {lpr && (
+      <div style={{ padding: "0 24px 24px", maxWidth: 980 }}>
+        <LprDevicesCard />
+      </div>
+    )}
+    </>
   );
 }

@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { idParam } from "@/lib/ids";
 import { prisma } from "@/lib/prisma";
 import { jsonError, parseJson, withTenant } from "@/lib/api";
-import { auditData } from "@/lib/audit";
+import { recordAudit } from "@/lib/audit";
 import { EVENT_BLOCKS_INCLUDE, eventBlocksView, eventPhase, resolveAudienceUserIds } from "@/lib/events";
 
 const updateEventSchema = z.object({
@@ -10,7 +11,7 @@ const updateEventSchema = z.object({
   description: z.string().trim().min(3).max(1000).optional(),
   kind: z.enum(["EVENT", "EMERGENCY", "MAINTENANCE", "NOTICE"]).optional(),
   status: z.enum(["ACTIVE", "ENDED", "CANCELLED"]).optional(),
-  blockIds: z.array(z.string().min(1)).optional(),
+  blockIds: z.array(idParam).optional(),
   disableEntry: z.boolean().optional(),
   showBanner: z.boolean().optional(),
   startsAt: z.string().datetime().optional(),
@@ -46,7 +47,7 @@ export const PATCH = withTenant<{ id: string }>(
       nextBlockIds = Array.from(new Set(body.blockIds));
       if (nextBlockIds.length > 0) {
         const blocks = await prisma.parkingBlock.findMany({
-          where: { organizationId, id: { in: nextBlockIds } },
+          where: { organizationId, archivedAt: null, id: { in: nextBlockIds } },
           select: { id: true },
         });
         if (blocks.length !== nextBlockIds.length) {
@@ -144,19 +145,17 @@ export const PATCH = withTenant<{ id: string }>(
           ? "RESOLVE"
           : "UPDATE";
 
-      await tx.auditLog.create({
-        data: auditData({
-          organizationId,
-          actor: session,
-          action: auditAction,
-          entity: "EVENT",
-          entityId: ev.id,
-          detail: {
-            title: ev.title,
-            status: ev.status,
-            ...(notifiedCount > 0 ? { notified: notifiedCount } : {}),
-          },
-        }),
+      await recordAudit(tx, {
+        organizationId,
+        actor: session,
+        action: auditAction,
+        entity: "EVENT",
+        entityId: ev.id,
+        detail: {
+          title: ev.title,
+          status: ev.status,
+          ...(notifiedCount > 0 ? { notified: notifiedCount } : {}),
+        },
       });
 
       return { ev, notifiedCount };
@@ -182,19 +181,17 @@ export const DELETE = withTenant<{ id: string }>(
     });
     if (!target) return jsonError(404, "Evento no encontrado");
 
-    await prisma.$transaction([
-      prisma.parkingEvent.delete({ where: { id: target.id } }),
-      prisma.auditLog.create({
-        data: auditData({
-          organizationId,
-          actor: session,
-          action: "DELETE",
-          entity: "EVENT",
-          entityId: target.id,
-          detail: { title: target.title, kind: target.kind },
-        }),
-      }),
-    ]);
+    await prisma.$transaction(async (tx) => {
+      await tx.parkingEvent.delete({ where: { id: target.id } });
+      await recordAudit(tx, {
+        organizationId,
+        actor: session,
+        action: "DELETE",
+        entity: "EVENT",
+        entityId: target.id,
+        detail: { title: target.title, kind: target.kind },
+      });
+    });
 
     return NextResponse.json({ ok: true });
   },

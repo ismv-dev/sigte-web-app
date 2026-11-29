@@ -27,7 +27,7 @@ describe("GET /api/join-requests", () => {
   it("devuelve los datos de la persona junto a su solicitud", async () => {
     vi.mocked(prisma.membership.findMany).mockResolvedValueOnce([
       {
-        id: "mbr-1",
+        id: "35531548-e3e1-5e0d-ac17-ca45c398f9fc",
         userType: null,
         updatedAt: new Date("2026-11-10T12:00:00Z"),
         user: { name: "Persona", email: "persona@test.cl", phone: null, rut: null },
@@ -36,7 +36,7 @@ describe("GET /api/join-requests", () => {
     const res = await GET(await tenantRequest("/api/join-requests", { role: "ADMIN" }), params({}));
     const { requests } = await res.json();
     expect(requests).toEqual([
-      expect.objectContaining({ id: "mbr-1", name: "Persona", email: "persona@test.cl", requestedAt: "2026-11-10T12:00:00.000Z" }),
+      expect.objectContaining({ id: "35531548-e3e1-5e0d-ac17-ca45c398f9fc", name: "Persona", email: "persona@test.cl", requestedAt: "2026-11-10T12:00:00.000Z" }),
     ]);
   });
 

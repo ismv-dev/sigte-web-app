@@ -1,11 +1,11 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { credentialsOff, jsonError, parseJson, planError, withTenant } from "@/lib/api";
-import { auditData } from "@/lib/audit";
+import { recordAudit, type AuditInput } from "@/lib/audit";
 import { memberByCredential } from "@/lib/members";
 import { limitBlock, limitKindFor } from "@/lib/plan";
+import { maskEmail } from "@/lib/masking";
 
 const patchSchema = z.object({
   role: z.enum(["USER", "GUARD", "ADMIN"]).optional(),
@@ -36,7 +36,7 @@ export const PATCH = withTenant<{ id: string }>(
 
     const target = await findMember(params.id, organizationId);
     if (!target) return jsonError(404, "Usuario no encontrado");
-    const email = target.user.email;
+    const email = maskEmail(target.user.email);
 
     const losesAdmin =
       target.role === "ADMIN" &&
@@ -63,12 +63,12 @@ export const PATCH = withTenant<{ id: string }>(
     }
 
     const base = { organizationId, actor: session, entity: "USER" as const, entityId: params.id };
-    const logs: Prisma.AuditLogCreateManyInput[] = [];
+    const logs: AuditInput[] = [];
     if (role && role !== target.role) {
-      logs.push(auditData({ ...base, action: "ROLE_CHANGE", detail: { email, from: target.role, to: role } }));
+      logs.push({ ...base, action: "ROLE_CHANGE", detail: { email, from: target.role, to: role } });
     }
     if (active !== undefined && active !== target.active) {
-      logs.push(auditData({ ...base, action: "UPDATE", detail: { email, active } }));
+      logs.push({ ...base, action: "UPDATE", detail: { email, active } });
     }
 
     const user = await prisma.$transaction(async (tx) => {
@@ -82,7 +82,7 @@ export const PATCH = withTenant<{ id: string }>(
           user: { select: { id: true, email: true, name: true } },
         },
       });
-      if (logs.length) await tx.auditLog.createMany({ data: logs });
+      for (const log of logs) await recordAudit(tx, log);
       const { user: person, ...membership } = updated;
       return { ...person, ...membership };
     });
@@ -104,21 +104,23 @@ export const DELETE = withTenant<{ id: string }>(
       return jsonError(409, "No se puede quitar porque registró infracciones. Desactívalo en su lugar.");
     }
 
-    await prisma.$transaction([
-      prisma.vehicle.deleteMany({ where: { ownerId: params.id, organizationId } }),
-      prisma.notification.deleteMany({ where: { userId: params.id, organizationId } }),
-      prisma.membership.delete({ where: { id: target.id } }),
-      prisma.auditLog.create({
-        data: auditData({
-          organizationId,
-          actor: session,
-          action: "DELETE",
-          entity: "USER",
-          entityId: params.id,
-          detail: { email: target.user.email, role: target.role },
-        }),
-      }),
-    ]);
+    await prisma.$transaction(async (tx) => {
+      // Los vehículos se archivan (Fase 2): su historial queda como evidencia.
+      await tx.vehicle.updateMany({
+        where: { ownerId: params.id, organizationId, archivedAt: null },
+        data: { archivedAt: new Date(), authorized: false, currentBlockId: null, activePlateIndex: null },
+      });
+      await tx.notification.deleteMany({ where: { userId: params.id, organizationId } });
+      await tx.membership.delete({ where: { id: target.id } });
+      await recordAudit(tx, {
+        organizationId,
+        actor: session,
+        action: "DELETE",
+        entity: "USER",
+        entityId: params.id,
+        detail: { userId: params.id, email: maskEmail(target.user.email), role: target.role },
+      });
+    });
     return NextResponse.json({ ok: true });
   },
   { roles: ["ADMIN"] }

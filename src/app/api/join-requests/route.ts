@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { withTenant } from "@/lib/api";
+import { readRut } from "@/lib/pii";
+import { maskRut } from "@/lib/masking";
 
 export const GET = withTenant(
   async (_req, { session }) => {
@@ -16,14 +18,14 @@ export const GET = withTenant(
         career: true,
         credentialId: true,
         updatedAt: true,
-        user: { select: { name: true, email: true, phone: true, rut: true } },
+        user: { select: { id: true, name: true, email: true, phone: true, rutCipher: true } },
       },
     });
-    const requests = memberships.map(({ user, updatedAt, ...membership }) => ({
-      ...user,
-      ...membership,
-      requestedAt: updatedAt,
-    }));
+    // Fase 5: el RUT se descifra solo para mostrarlo enmascarado, como en Usuarios.
+    const requests = memberships.map(({ user: { id: userId, rutCipher, ...user }, updatedAt, ...membership }) => {
+      const rut = readRut({ id: userId, rutCipher });
+      return { ...user, rut: rut ? maskRut(rut) : null, ...membership, requestedAt: updatedAt };
+    });
     return NextResponse.json({ requests });
   },
   { roles: ["ADMIN"] }

@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { jsonError, withTenant } from "@/lib/api";
-import { auditData } from "@/lib/audit";
+import { recordAudit } from "@/lib/audit";
+import { maskEmail } from "@/lib/masking";
 
 export const DELETE = withTenant<{ id: string }>(
   async (_req, { session, params }) => {
@@ -12,19 +13,17 @@ export const DELETE = withTenant<{ id: string }>(
     });
     if (!invitation) return jsonError(404, "Invitación no encontrada");
 
-    await prisma.$transaction([
-      prisma.invitation.delete({ where: { id: invitation.id } }),
-      prisma.auditLog.create({
-        data: auditData({
-          organizationId,
-          actor: session,
-          action: "DELETE",
-          entity: "USER",
-          entityId: invitation.id,
-          detail: { email: invitation.email, role: invitation.role, invitation: true },
-        }),
-      }),
-    ]);
+    await prisma.$transaction(async (tx) => {
+      await tx.invitation.delete({ where: { id: invitation.id } });
+      await recordAudit(tx, {
+        organizationId,
+        actor: session,
+        action: "DELETE",
+        entity: "USER",
+        entityId: invitation.id,
+        detail: { invitationId: invitation.id, email: maskEmail(invitation.email), role: invitation.role, invitation: true },
+      });
+    });
     return NextResponse.json({ ok: true });
   },
   { roles: ["ADMIN"] }

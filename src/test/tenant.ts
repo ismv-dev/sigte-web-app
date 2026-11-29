@@ -1,13 +1,17 @@
 import { NextRequest } from "next/server";
 import { expect, vi } from "vitest";
+import { tid } from "./ids";
 import type { OrganizationStatus } from "@prisma/client";
 import { loadAccount, loadActor } from "@/lib/actor";
 import { COOKIE_NAME, signToken } from "@/lib/jwt";
+import { ANON_COOKIE, newAnonCookieValue } from "@/lib/session-id";
 import type { TenantRole } from "@/lib/auth";
 import type { PlanInfo } from "@/lib/plan";
 
-export const ORG_A = "org-a";
-export const ORG_B = "org-b";
+export const ORG_A = "1880a14e-add6-4978-8853-156bf346bda4";
+export const ORG_B = "d087736a-ff3b-443e-8f72-6f1f2d12d25d";
+/** Cuenta personal de las pruebas de withAccount (correo persona-1@test.cl). */
+export const PERSON = "5b1f7c2e-8a4d-4c1e-9f3a-2d6b8e0c4a71";
 
 export const ORG_BRAND = {
   slug: "org-a-slug",
@@ -19,7 +23,7 @@ export const ORG_BRAND = {
 
 export const FULL_PLAN: PlanInfo = {
   name: "Prueba",
-  features: ["QR", "INFRACTIONS", "REPORTS", "CREDENTIALS"],
+  features: ["QR", "INFRACTIONS", "REPORTS", "CREDENTIALS", "LPR"],
   maxUsers: null,
   maxGuards: null,
   maxBlocks: null,
@@ -49,7 +53,7 @@ function build(path: string, token: string, init: Init) {
 }
 
 export async function tenantRequest(path: string, as: As, init: Init = {}) {
-  const sub = as.sub ?? `${as.role.toLowerCase()}-a`;
+  const sub = as.sub ?? tid(`${as.role.toLowerCase()}-a`);
   const organizationId = as.organizationId ?? ORG_A;
   const email = `${sub}@test.cl`;
   vi.mocked(loadActor).mockResolvedValue({
@@ -72,7 +76,7 @@ export async function tenantRequest(path: string, as: As, init: Init = {}) {
 
 export async function platformRequest(path: string, init: Init = {}) {
   vi.mocked(loadActor).mockResolvedValue({
-    id: "root",
+    id: "63a9f0ea-7bb9-4050-896b-649e85481845",
     email: "root@vanillasoft.test",
     name: "Equipo VanillaSoft",
     role: "SUPER_ADMIN",
@@ -81,7 +85,7 @@ export async function platformRequest(path: string, init: Init = {}) {
     organization: null,
   });
   const token = await signToken({
-    sub: "root",
+    sub: "63a9f0ea-7bb9-4050-896b-649e85481845",
     email: "root@vanillasoft.test",
     role: "SUPER_ADMIN",
     name: "Equipo VanillaSoft",
@@ -90,16 +94,16 @@ export async function platformRequest(path: string, init: Init = {}) {
   return build(path, token, init);
 }
 
-type AsAccount = { sub?: string; email?: string; rut?: string | null; platformAdmin?: boolean };
+type AsAccount = { sub?: string; email?: string; rutIndex?: string | null; platformAdmin?: boolean };
 
 export async function accountRequest(path: string, as: AsAccount = {}, init: Init = {}) {
-  const sub = as.sub ?? "persona-1";
-  const email = as.email ?? `${sub}@test.cl`;
+  const sub = as.sub ?? PERSON;
+  const email = as.email ?? (sub === PERSON ? "persona-1@test.cl" : `${sub}@test.cl`);
   vi.mocked(loadAccount).mockResolvedValue({
     id: sub,
     email,
     name: sub,
-    rut: as.rut ?? null,
+    rutIndex: as.rutIndex ?? null,
     platformAdmin: as.platformAdmin ?? false,
   });
   const token = await signToken({ sub, email, role: "USER", name: sub, organizationId: null });
@@ -128,4 +132,9 @@ export function auditedIn(organizationId: string, action: string, entity: string
   return expect.objectContaining({
     data: expect.objectContaining({ organizationId, action, entity }),
   });
+}
+
+/** Cookie de sesión anónima válida (Fase 8): sin ella, los endpoints de auth exigen CAPTCHA. */
+export function anonCookie(): string {
+  return `${ANON_COOKIE}=${newAnonCookieValue()}`;
 }

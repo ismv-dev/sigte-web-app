@@ -42,6 +42,7 @@ const PLAN_FEATURES: { key: PlanFeature; label: string }[] = [
   { key: "INFRACTIONS", label: "Infracciones" },
   { key: "REPORTS", label: "Reportes y exportación" },
   { key: "CREDENTIALS", label: "Acceso con credencial" },
+  { key: "LPR", label: "Lectura de patentes (LPR)" },
 ];
 
 function limitText(max: number | null, one: string, many: string) {

@@ -4,9 +4,12 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/auth";
 import { credentialsOff, jsonError, parseJson, planError, withTenant } from "@/lib/api";
-import { auditData } from "@/lib/audit";
+import { recordAudit } from "@/lib/audit";
 import { memberByCredential } from "@/lib/members";
 import { limitBlock, limitKindFor } from "@/lib/plan";
+import { readRut, rutIndexFor } from "@/lib/pii";
+import { maskEmail, maskRut } from "@/lib/masking";
+import { isValidRut } from "@/lib/rut";
 
 export const GET = withTenant(
   async (req, { session }) => {
@@ -15,12 +18,14 @@ export const GET = withTenant(
 
     const where: Prisma.MembershipWhereInput = { organizationId, status: "ACTIVE" };
     if (q) {
-      where.OR = [
-        { user: { name: { contains: q, mode: "insensitive" } } },
-        { user: { email: { contains: q.toLowerCase() } } },
-        { user: { rut: { contains: q } } },
-        { credentialId: { contains: q } },
-      ];
+      // Fase 5: el RUT cifrado solo se busca exacto, por índice ciego.
+      where.OR = isValidRut(q)
+        ? [{ user: { rutIndex: rutIndexFor(q) } }]
+        : [
+            { user: { name: { contains: q, mode: "insensitive" } } },
+            { user: { email: { contains: q.toLowerCase() } } },
+            { credentialId: { contains: q } },
+          ];
     }
 
     const memberships = await prisma.membership.findMany({
@@ -42,14 +47,18 @@ export const GET = withTenant(
             id: true,
             email: true,
             name: true,
-            rut: true,
+            rutCipher: true,
             phone: true,
-            _count: { select: { vehicles: { where: { organizationId } } } },
+            _count: { select: { vehicles: { where: { organizationId, archivedAt: null } } } },
           },
         },
       },
     });
-    const users = memberships.map(({ user, ...membership }) => ({ ...user, ...membership }));
+    // El listado muestra el RUT enmascarado (Fase 5); nunca el texto cifrado.
+    const users = memberships.map(({ user: { rutCipher, ...user }, ...membership }) => {
+      const rut = readRut({ id: user.id, rutCipher });
+      return { ...user, rut: rut ? maskRut(rut) : null, ...membership };
+    });
     return NextResponse.json({ users });
   },
   { roles: ["ADMIN"] }
@@ -98,15 +107,13 @@ export const POST = withTenant(
         select: { role: true, credentialId: true, active: true },
       });
       const created = { ...person, ...membership };
-      await tx.auditLog.create({
-        data: auditData({
-          organizationId,
-          actor: session,
-          action: "CREATE",
-          entity: "USER",
-          entityId: created.id,
-          detail: { email: created.email, role: created.role },
-        }),
+      await recordAudit(tx, {
+        organizationId,
+        actor: session,
+        action: "CREATE",
+        entity: "USER",
+        entityId: created.id,
+        detail: { userId: created.id, email: maskEmail(created.email), role: created.role },
       });
       return created;
     });

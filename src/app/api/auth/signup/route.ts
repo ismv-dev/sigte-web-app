@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { hashPassword, homePath, setSessionCookie } from "@/lib/auth";
 import { signToken } from "@/lib/jwt";
 import { jsonError, parseJson } from "@/lib/api";
-import { auditData } from "@/lib/audit";
+import { recordAudit } from "@/lib/audit";
 import { SIGNUP_PLAN, createOrganization, slugSchema } from "@/lib/organizations";
+import { maskEmail } from "@/lib/masking";
+import { isUniqueViolation } from "@/lib/db-errors";
+import { authGate } from "@/lib/auth-gate";
 
 const schema = z.object({
   organizationName: z.string().trim().min(2, "Escribe el nombre de la organización").max(120),
@@ -15,11 +17,8 @@ const schema = z.object({
   email: z.string().email("Correo inválido"),
   password: z.string().min(8, "La contraseña debe tener al menos 8 caracteres"),
   website: z.string().optional(),
+  turnstileToken: z.string().max(2048).optional(),
 });
-
-function isUniqueViolation(err: unknown) {
-  return err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002";
-}
 
 export async function POST(req: NextRequest) {
   const parsed = await parseJson(req, schema);
@@ -28,6 +27,8 @@ export async function POST(req: NextRequest) {
   if (data.website) return jsonError(400, "No se pudo crear la cuenta");
 
   const email = data.email.toLowerCase();
+  const gate = await authGate(req, { action: "signup", account: email, turnstileToken: data.turnstileToken });
+  if (!gate.ok) return gate.response;
   const [slugTaken, emailTaken, plan] = await Promise.all([
     prisma.organization.findUnique({ where: { slug: data.slug }, select: { id: true } }),
     prisma.user.findUnique({ where: { email }, select: { id: true } }),
@@ -48,25 +49,21 @@ export async function POST(req: NextRequest) {
         admin: { name: data.name, email, passwordHash },
       });
       const actor = { sub: result.admin.id, name: result.admin.name };
-      await tx.auditLog.createMany({
-        data: [
-          auditData({
-            organizationId: result.organization.id,
-            actor,
-            action: "CREATE",
-            entity: "ORGANIZATION",
-            entityId: result.organization.id,
-            detail: { slug: data.slug, plan: plan.code },
-          }),
-          auditData({
-            organizationId: result.organization.id,
-            actor,
-            action: "CREATE",
-            entity: "USER",
-            entityId: result.admin.id,
-            detail: { email, role: "ADMIN" },
-          }),
-        ],
+      await recordAudit(tx, {
+        organizationId: result.organization.id,
+        actor,
+        action: "CREATE",
+        entity: "ORGANIZATION",
+        entityId: result.organization.id,
+        detail: { slug: data.slug, plan: plan.code },
+      });
+      await recordAudit(tx, {
+        organizationId: result.organization.id,
+        actor,
+        action: "CREATE",
+        entity: "USER",
+        entityId: result.admin.id,
+        detail: { userId: result.admin.id, email: maskEmail(email), role: "ADMIN" },
       });
       return result;
     })
@@ -84,7 +81,7 @@ export async function POST(req: NextRequest) {
     name: admin.name,
     organizationId: organization.id,
   });
-  await setSessionCookie(token);
+  await setSessionCookie(token, admin.role);
 
   return NextResponse.json(
     {

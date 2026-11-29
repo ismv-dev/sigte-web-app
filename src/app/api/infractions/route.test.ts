@@ -2,22 +2,27 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 
 vi.mock("@/lib/actor", () => ({ loadActor: vi.fn() }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", async () => {
+  const { mockPrismaWithAudit } = await import("@/test/prisma");
+  return {
+    prisma: mockPrismaWithAudit({
     infraction: {
       findMany: vi.fn().mockResolvedValue([]),
-      create: vi.fn().mockResolvedValue({ id: "inf-1" }),
+      create: vi.fn().mockResolvedValue({ id: "9daed04d-4ac0-41cd-820a-92f0d8f99d44" }),
     },
     vehicle: { findFirst: vi.fn(), findUnique: vi.fn() },
     notification: { create: vi.fn().mockResolvedValue({}) },
-  },
-}));
+  }),
+  };
+});
 
 import { prisma } from "@/lib/prisma";
 import { GET, POST } from "./route";
 import { ORG_A, ORG_B, onlyInOrg, params, scopedTo, tenantRequest } from "@/test/tenant";
+import { withCipher } from "@/test/fixtures";
+import { plateWhere } from "@/lib/pii";
 
-const vehicleB = { id: "vehicle-b", plate: "BB1111", ownerId: "user-b", organizationId: ORG_B };
+const vehicleB = withCipher({ id: "e2ffbe0e-d97a-4306-89a2-432649482f6e", plate: "BB1111", ownerId: "2549140f-3853-4bd8-8593-0f68ab627390", organizationId: ORG_B });
 
 async function post(body: Record<string, unknown>) {
   const req = await tenantRequest("/api/infractions", { role: "GUARD" }, { method: "POST", body });
@@ -40,9 +45,9 @@ describe("GET /api/infractions", () => {
   });
 
   it("a un USER lo limita a sus infracciones", async () => {
-    await GET(await tenantRequest("/api/infractions", { role: "USER", sub: "user-a" }), params({}));
+    await GET(await tenantRequest("/api/infractions", { role: "USER", sub: "ba513e5d-1619-4430-8d09-0b44b34598d5" }), params({}));
     expect(prisma.infraction.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { organizationId: ORG_A, userId: "user-a" } })
+      expect.objectContaining({ where: { organizationId: ORG_A, userId: "ba513e5d-1619-4430-8d09-0b44b34598d5" } })
     );
   });
 });
@@ -62,7 +67,7 @@ describe("POST /api/infractions", () => {
     const res = await post({ plate: "bb1111", type: "OTHER", description: "Prueba" });
     expect(res.status).toBe(201);
     expect(prisma.vehicle.findUnique).toHaveBeenCalledWith({
-      where: { organizationId_plate: { organizationId: ORG_A, plate: "BB1111" } },
+      where: plateWhere(ORG_A, "BB1111"),
     });
     expect(prisma.infraction.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ organizationId: ORG_A }),

@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { ACCOUNT_HOME, homePath, setSessionCookie } from "@/lib/auth";
 import { signToken } from "@/lib/jwt";
 import { jsonError, parseJson, validate, withAccount } from "@/lib/api";
+import { rutData } from "@/lib/pii";
 import {
   addMember,
   closedBlock,
@@ -44,14 +45,14 @@ export const POST = withAccount(async (req, { account }) => {
   const repeated = previousRequestBlock(previous ?? undefined);
   if (repeated) return repeated;
 
-  const rutProblem = await rutBlock(rut, account.rut);
+  const rutProblem = await rutBlock(rut, account.rutIndex);
   if (rutProblem) return rutProblem;
   const noSeat = await seatBlock(org, member.credentialId, previous?.id);
   if (noSeat) return noSeat;
 
   const pending = pendingFor(org.joinPolicy);
   const changes = {
-    ...(rut && !account.rut ? { rut } : {}),
+    ...(rut && !account.rutIndex ? rutData(account.id, rut) : {}),
     ...(pending ? {} : { lastOrganizationId: org.id }),
   };
   await prisma.$transaction(async (tx) => {
@@ -67,11 +68,11 @@ export const POST = withAccount(async (req, { account }) => {
       name: account.name,
       organizationId: org.id,
     });
-    await setSessionCookie(token);
+    await setSessionCookie(token, "USER");
   }
 
   return NextResponse.json(
     { organizationId: org.id, pending, home: pending ? ACCOUNT_HOME : homePath("USER") },
     { status: 201 }
   );
-});
+}, { rateLimit: "AUTH" });

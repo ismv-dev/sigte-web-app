@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import type { AccessMethod, Prisma } from "@prisma/client";
+import { actorRef, sealAccess } from "../src/lib/audit";
 import { loadBlockingEventsByBlock } from "../src/lib/events";
 import { prisma } from "../src/lib/prisma";
 import { dayKey, startOfDay } from "../src/lib/time";
@@ -38,11 +39,11 @@ async function main() {
     await Promise.all([
       prisma.membership.groupBy({ by: ["role"], where: { organizationId, status: "ACTIVE" }, _count: { role: true } }),
       prisma.vehicle.findMany({
-        where: { organizationId, authorized: true, status: "APPROVED" },
-        select: { id: true, plate: true, ownerId: true, currentBlockId: true },
+        where: { organizationId, authorized: true, status: "APPROVED", archivedAt: null },
+        select: { id: true, ownerId: true, currentBlockId: true },
       }),
       prisma.parkingBlock.findMany({
-        where: { organizationId, active: true },
+        where: { organizationId, active: true, archivedAt: null },
         select: { id: true, name: true, capacity: true, _count: { select: { vehicles: true } } },
       }),
       prisma.accessLog.findMany({
@@ -139,12 +140,14 @@ async function main() {
   if (logs.length === 0) return;
 
   const created = await prisma.$transaction(async (tx) => {
-    const rows = await tx.accessLog.createManyAndReturn({ data: logs, select: { id: true } });
+    const rows = await tx.accessLog.createManyAndReturn({ data: logs });
+    // Fase 3: cada acceso queda sellado en la cadena, igual que los que registra la app.
+    for (const row of rows) await sealAccess(tx, row, { actorRef: actorRef(row.guardId!) });
     for (const e of entries) {
       await tx.vehicle.update({ where: { id: e.vehicleId }, data: { currentBlockId: e.blockId } });
     }
     return rows;
-  });
+  }, { timeout: 120_000 });
   const record = `demo-activity-${slug}-${now.getTime()}.json`;
   writeFileSync(record, JSON.stringify({ slug, accessLogIds: created.map((r) => r.id), entries }, null, 2));
   console.log(`Guardado: ${created.length} accesos. Registro para deshacer: ${record}`);

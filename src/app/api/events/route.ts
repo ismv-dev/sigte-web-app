@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { idParam } from "@/lib/ids";
 import type { EventKind } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { jsonError, parseJson, withTenant } from "@/lib/api";
-import { auditData } from "@/lib/audit";
+import { recordAudit } from "@/lib/audit";
 import {
   activeEventsWhere,
   EVENT_BLOCKS_INCLUDE,
@@ -115,7 +116,7 @@ const createEventSchema = z.object({
   title: z.string().trim().min(3).max(120),
   description: z.string().trim().min(3).max(1000),
   kind: z.enum(["EVENT", "EMERGENCY", "MAINTENANCE", "NOTICE"]).default("EVENT"),
-  blockIds: z.array(z.string().min(1)).default([]),
+  blockIds: z.array(idParam).default([]),
   disableEntry: z.boolean().default(true),
   showBanner: z.boolean().default(true),
   startsAt: z.string().datetime().optional(),
@@ -146,7 +147,7 @@ export const POST = withTenant(
     let blockNames: string[] = [];
     if (blockIds.length > 0) {
       const blocks = await prisma.parkingBlock.findMany({
-        where: { organizationId, id: { in: blockIds } },
+        where: { organizationId, archivedAt: null, id: { in: blockIds } },
         select: { id: true, name: true },
       });
       if (blocks.length !== blockIds.length) {
@@ -209,21 +210,19 @@ export const POST = withTenant(
         }
       }
 
-      await tx.auditLog.create({
-        data: auditData({
-          organizationId,
-          actor: session,
-          action: "CREATE",
-          entity: "EVENT",
-          entityId: created.id,
-          detail: {
-            title: created.title,
-            kind: created.kind,
-            blocks: blockNames,
-            disableEntry,
-            notified: notifiedCount,
-          },
-        }),
+      await recordAudit(tx, {
+        organizationId,
+        actor: session,
+        action: "CREATE",
+        entity: "EVENT",
+        entityId: created.id,
+        detail: {
+          title: created.title,
+          kind: created.kind,
+          blocks: blockNames,
+          disableEntry,
+          notified: notifiedCount,
+        },
       });
 
       return { created, notifiedCount };

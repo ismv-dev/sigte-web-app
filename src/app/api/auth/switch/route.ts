@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { idParam } from "@/lib/ids";
 import { prisma } from "@/lib/prisma";
 import { getSessionFromRequest, homePath, resolveAccount, setSessionCookie } from "@/lib/auth";
 import { signToken } from "@/lib/jwt";
 import { jsonError, parseJson } from "@/lib/api";
 
-const schema = z.object({ organizationId: z.string().min(1) });
+const schema = z.object({ organizationId: idParam });
 
 export async function POST(req: NextRequest) {
   const actor = await resolveAccount(await getSessionFromRequest(req));
@@ -32,6 +33,6 @@ export async function POST(req: NextRequest) {
     name: actor.name,
     organizationId,
   });
-  await setSessionCookie(token);
+  await setSessionCookie(token, membership.role);
   return NextResponse.json({ home: homePath(membership.role) });
 }

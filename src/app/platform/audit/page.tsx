@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { Card } from "@/components/ui-system";
 import { AuditTable, type AuditRow } from "@/components/AuditTable";
+import { IntegrityStatus, type IntegrityInfo } from "@/components/IntegrityStatus";
+import { SecurityEventsTable } from "@/components/SecurityEventsTable";
 
 type Organization = { id: string; displayName: string };
 
@@ -10,6 +12,14 @@ export default function PlatformAudit() {
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [organizationId, setOrganizationId] = useState("");
   const [logs, setLogs] = useState<AuditRow[] | null>(null);
+  const [integrity, setIntegrity] = useState<IntegrityInfo | undefined>(undefined);
+  const [tab, setTab] = useState<"audit" | "security">("audit");
+
+  useEffect(() => {
+    fetch("/api/platform/audit/verify")
+      .then((r) => r.json())
+      .then((data) => setIntegrity(data.status ?? null));
+  }, []);
 
   useEffect(() => {
     fetch("/api/platform/organizations")
@@ -48,8 +58,21 @@ export default function PlatformAudit() {
           ))}
         </select>
       </div>
+      <Card style={{ marginBottom: 16, padding: 16 }}>
+        {integrity !== undefined && <IntegrityStatus status={integrity} canVerify />}
+      </Card>
+      <div className="row" role="tablist" style={{ gap: 8, marginBottom: 12 }}>
+        <button role="tab" aria-selected={tab === "audit"} className={`btn ${tab === "audit" ? "" : "ghost"}`} onClick={() => setTab("audit")}>
+          Acciones administrativas
+        </button>
+        <button role="tab" aria-selected={tab === "security"} className={`btn ${tab === "security" ? "" : "ghost"}`} onClick={() => setTab("security")}>
+          Eventos de seguridad
+        </button>
+      </div>
       <Card>
-        {logs === null ? (
+        {tab === "security" ? (
+          <SecurityEventsTable organizationId={organizationId} organizations={new Map(organizations.map((o) => [o.id, o.displayName]))} />
+        ) : logs === null ? (
           <p className="muted" style={{ padding: 24, textAlign: "center" }}>Cargando…</p>
         ) : (
           <AuditTable logs={logs} showOrganization />

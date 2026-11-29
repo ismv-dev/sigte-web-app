@@ -11,7 +11,7 @@ vi.mock("@/lib/prisma", async () => {
       invitation: {
         findMany: vi.fn().mockResolvedValue([]),
         upsert: vi.fn().mockImplementation(({ create }) =>
-          Promise.resolve({ id: "inv-1", email: create.email, role: create.role, expiresAt: create.expiresAt, createdAt: new Date() })
+          Promise.resolve({ id: "46b80b96-6f6e-5eaa-a5fa-82dfc1177f6c", email: create.email, role: create.role, expiresAt: create.expiresAt, createdAt: new Date() })
         ),
       },
       membership: { findFirst: vi.fn().mockResolvedValue(null), count: vi.fn().mockResolvedValue(0) },
@@ -63,7 +63,7 @@ describe("POST /api/invitations", () => {
           organizationId: ORG_A,
           email: "nueva@test.cl",
           role: "GUARD",
-          invitedById: "admin-a",
+          invitedById: "1806ef2b-fe38-460e-85e3-7dd0c2aa14eb",
           tokenHash: hashResetToken(token),
         }),
       })
@@ -73,7 +73,7 @@ describe("POST /api/invitations", () => {
   });
 
   it("busca si el correo ya es miembro solo dentro de la organización de la sesión", async () => {
-    vi.mocked(prisma.membership.findFirst).mockResolvedValueOnce({ id: "mbr-1" } as never);
+    vi.mocked(prisma.membership.findFirst).mockResolvedValueOnce({ id: "35531548-e3e1-5e0d-ac17-ca45c398f9fc" } as never);
     const res = await invite({ email: "miembro@test.cl" });
     expect(res.status).toBe(409);
     expect(prisma.membership.findFirst).toHaveBeenCalledWith(

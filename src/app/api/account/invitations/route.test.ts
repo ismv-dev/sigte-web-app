@@ -28,13 +28,13 @@ import { prisma } from "@/lib/prisma";
 import { verifyToken } from "@/lib/jwt";
 import { hashResetToken } from "@/lib/passwordReset";
 import { POST } from "./route";
-import { ORG_B, accountRequest, auditedIn, params } from "@/test/tenant";
+import { ORG_B, PERSON, accountRequest, auditedIn, params } from "@/test/tenant";
 
 const PLAN = { name: "Básico", features: ["QR"], maxUsers: null, maxGuards: null, maxBlocks: null, maxVehicles: null };
 
 function invitation(overrides: Record<string, unknown> = {}) {
   return {
-    id: "inv-1",
+    id: "46b80b96-6f6e-5eaa-a5fa-82dfc1177f6c",
     email: "persona-1@test.cl",
     role: "GUARD",
     expiresAt: new Date(Date.now() + 60_000),
@@ -82,12 +82,12 @@ describe("POST /api/account/invitations", () => {
       expect.objectContaining({ where: { tokenHash: hashResetToken("token-1") } })
     );
     expect(prisma.membership.create).toHaveBeenCalledWith({
-      data: { userId: "persona-1", organizationId: ORG_B, role: "GUARD", status: "ACTIVE", active: true },
+      data: { userId: PERSON, organizationId: ORG_B, role: "GUARD", status: "ACTIVE", active: true },
     });
     expect(prisma.auditLog.create).toHaveBeenCalledWith(auditedIn(ORG_B, "CREATE", "USER"));
-    expect(prisma.invitation.delete).toHaveBeenCalledWith({ where: { id: "inv-1" } });
+    expect(prisma.invitation.delete).toHaveBeenCalledWith({ where: { id: "46b80b96-6f6e-5eaa-a5fa-82dfc1177f6c" } });
     const [, token] = (await cookieSet()).mock.calls[0];
-    expect(await verifyToken(token as string)).toMatchObject({ sub: "persona-1", organizationId: ORG_B, role: "GUARD" });
+    expect(await verifyToken(token as string)).toMatchObject({ sub: PERSON, organizationId: ORG_B, role: "GUARD" });
   });
 
   it("otra cuenta no puede usar una invitación ajena aunque tenga el enlace", async () => {
@@ -126,17 +126,17 @@ describe("POST /api/account/invitations", () => {
 
   it("convierte en miembro activo a quien tenía una solicitud pendiente", async () => {
     vi.mocked(prisma.membership.findUnique).mockResolvedValue({
-      id: "mbr-1",
+      id: "35531548-e3e1-5e0d-ac17-ca45c398f9fc",
       role: "USER",
       status: "PENDING",
       active: false,
     } as never);
     await accept();
     expect(prisma.membership.findUnique).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { userId_organizationId: { userId: "persona-1", organizationId: ORG_B } } })
+      expect.objectContaining({ where: { userId_organizationId: { userId: PERSON, organizationId: ORG_B } } })
     );
     expect(prisma.membership.update).toHaveBeenCalledWith({
-      where: { id: "mbr-1" },
+      where: { id: "35531548-e3e1-5e0d-ac17-ca45c398f9fc" },
       data: { role: "GUARD", status: "ACTIVE", active: true },
     });
     expect(prisma.membership.create).not.toHaveBeenCalled();
@@ -144,7 +144,7 @@ describe("POST /api/account/invitations", () => {
 
   it("a quien ya era miembro no le cambia el rol", async () => {
     vi.mocked(prisma.membership.findUnique).mockResolvedValue({
-      id: "mbr-1",
+      id: "35531548-e3e1-5e0d-ac17-ca45c398f9fc",
       role: "ADMIN",
       status: "ACTIVE",
       active: true,
@@ -153,6 +153,6 @@ describe("POST /api/account/invitations", () => {
     expect((await res.json()).home).toBe("/admin");
     expect(prisma.membership.update).not.toHaveBeenCalled();
     expect(prisma.membership.create).not.toHaveBeenCalled();
-    expect(prisma.invitation.delete).toHaveBeenCalledWith({ where: { id: "inv-1" } });
+    expect(prisma.invitation.delete).toHaveBeenCalledWith({ where: { id: "46b80b96-6f6e-5eaa-a5fa-82dfc1177f6c" } });
   });
 });

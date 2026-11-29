@@ -1,11 +1,14 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { idParam } from "@/lib/ids";
 import { prisma } from "@/lib/prisma";
 import { jsonError, parseJson, withTenant } from "@/lib/api";
 import { findBlockingEventForBlock } from "@/lib/events";
+import { actorRef, sealAccess } from "@/lib/audit";
+import { readPlate } from "@/lib/pii";
 
 const moveSchema = z.object({
-  blockId: z.string().min(1),
+  blockId: idParam,
 });
 
 export const POST = withTenant<{ id: string }>(
@@ -15,7 +18,7 @@ export const POST = withTenant<{ id: string }>(
     const organizationId = session.organizationId;
 
     const vehicle = await prisma.vehicle.findFirst({
-      where: { id: params.id, organizationId },
+      where: { id: params.id, organizationId, archivedAt: null },
       include: { currentBlock: true },
     });
     if (!vehicle) return jsonError(404, "Vehículo no encontrado");
@@ -23,7 +26,7 @@ export const POST = withTenant<{ id: string }>(
       return jsonError(400, "El vehículo no está dentro del estacionamiento");
 
     const target = await prisma.parkingBlock.findFirst({
-      where: { id: parsed.data.blockId, organizationId },
+      where: { id: parsed.data.blockId, organizationId, archivedAt: null },
     });
     if (!target) return jsonError(404, "Bloque destino no encontrado");
 
@@ -39,28 +42,30 @@ export const POST = withTenant<{ id: string }>(
 
     const from = vehicle.currentBlock?.name ?? "—";
 
-    await prisma.vehicle.update({
-      where: { id: vehicle.id },
-      data: { currentBlockId: target.id },
-    });
-
-    await prisma.accessLog.create({
-      data: {
-        organizationId,
-        vehicleId: vehicle.id,
-        userId: vehicle.ownerId,
-        guardId: session.sub,
-        method: "MANUAL",
-        direction: "IN",
-        blockId: target.id,
-        authorized: vehicle.authorized,
-        note: `Reubicado desde ${from} → ${target.name}`,
-      },
+    await prisma.$transaction(async (tx) => {
+      await tx.vehicle.update({
+        where: { id: vehicle.id },
+        data: { currentBlockId: target.id },
+      });
+      const log = await tx.accessLog.create({
+        data: {
+          organizationId,
+          vehicleId: vehicle.id,
+          userId: vehicle.ownerId,
+          guardId: session.sub,
+          method: "MANUAL",
+          direction: "IN",
+          blockId: target.id,
+          authorized: vehicle.authorized,
+          note: `Reubicado desde ${from} → ${target.name}`,
+        },
+      });
+      await sealAccess(tx, log, { actorRef: actorRef(session.sub), extra: { relocation: true } });
     });
 
     return NextResponse.json({
       ok: true,
-      vehicle: { id: vehicle.id, plate: vehicle.plate },
+      vehicle: { id: vehicle.id, plate: readPlate(vehicle) },
       from,
       to: target.name,
     });

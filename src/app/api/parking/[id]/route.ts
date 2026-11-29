@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { jsonError, parseJson, withTenant } from "@/lib/api";
-import { auditData } from "@/lib/audit";
+import { recordAudit } from "@/lib/audit";
+import { archivedName } from "@/lib/archive";
 
 const updateSchema = z.object({
   name: z.string().optional(),
@@ -20,7 +21,7 @@ export const PATCH = withTenant<{ id: string }>(
     const organizationId = session.organizationId;
 
     const target = await prisma.parkingBlock.findFirst({
-      where: { id: params.id, organizationId },
+      where: { id: params.id, organizationId, archivedAt: null },
       include: { defaultOf: { select: { id: true } } },
     });
     if (!target) return jsonError(404, "Bloque no encontrado");
@@ -45,15 +46,13 @@ export const PATCH = withTenant<{ id: string }>(
         },
       });
       if (data.active !== undefined && data.active !== (target.active ?? true)) {
-        await tx.auditLog.create({
-          data: auditData({
-            organizationId,
-            actor: session,
-            action: data.active ? "REACTIVATE" : "SUSPEND",
-            entity: "PARKING_BLOCK",
-            entityId: target.id,
-            detail: { name: updated.name, active: data.active },
-          }),
+        await recordAudit(tx, {
+          organizationId,
+          actor: session,
+          action: data.active ? "REACTIVATE" : "SUSPEND",
+          entity: "PARKING_BLOCK",
+          entityId: target.id,
+          detail: { name: updated.name, active: data.active },
         });
       }
       return updated;
@@ -67,30 +66,33 @@ export const DELETE = withTenant<{ id: string }>(
   async (_req, { session, params }) => {
     const organizationId = session.organizationId;
     const [target, org] = await Promise.all([
-      prisma.parkingBlock.findFirst({ where: { id: params.id, organizationId } }),
+      prisma.parkingBlock.findFirst({ where: { id: params.id, organizationId, archivedAt: null } }),
       prisma.organization.findUnique({ where: { id: organizationId }, select: { defaultBlockId: true } }),
     ]);
     if (!target) return jsonError(404, "Bloque no encontrado");
     if (target.id === org?.defaultBlockId)
       return jsonError(400, "No se puede eliminar el bloque por defecto. Asigná otro como default primero.");
 
-    await prisma.$transaction([
-      prisma.vehicle.updateMany({
+    await prisma.$transaction(async (tx) => {
+      await tx.vehicle.updateMany({
         where: { organizationId, currentBlockId: target.id },
         data: { currentBlockId: org?.defaultBlockId ?? null },
-      }),
-      prisma.parkingBlock.delete({ where: { id: target.id } }),
-      prisma.auditLog.create({
-        data: auditData({
-          organizationId,
-          actor: session,
-          action: "DELETE",
-          entity: "PARKING_BLOCK",
-          entityId: target.id,
-          detail: { name: target.name },
-        }),
-      }),
-    ]);
+      });
+      // Borrado lógico (Fase 2, D10): el historial de accesos conserva la referencia
+      // al bloque. El nombre se libera para poder crear otro bloque con el mismo.
+      await tx.parkingBlock.update({
+        where: { id: target.id },
+        data: { archivedAt: new Date(), active: false, name: archivedName(target.name, target.id) },
+      });
+      await recordAudit(tx, {
+        organizationId,
+        actor: session,
+        action: "DELETE",
+        entity: "PARKING_BLOCK",
+        entityId: target.id,
+        detail: { name: target.name },
+      });
+    });
     return NextResponse.json({ ok: true });
   },
   { roles: ["ADMIN"] }

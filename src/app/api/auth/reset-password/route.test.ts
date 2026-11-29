@@ -2,8 +2,10 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 import { hashResetToken } from "@/lib/passwordReset";
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", async () => {
+  const { mockPrismaWithAudit } = await import("@/test/prisma");
+  return {
+    prisma: mockPrismaWithAudit({
     passwordResetToken: {
       findUnique: vi.fn(),
       update: vi.fn().mockResolvedValue({}),
@@ -12,16 +14,18 @@ vi.mock("@/lib/prisma", () => ({
       update: vi.fn().mockResolvedValue({}),
     },
     $transaction: vi.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
-  },
-}));
+  }),
+  };
+});
 
 import { prisma } from "@/lib/prisma";
 import { POST } from "./route";
+import { anonCookie } from "@/test/tenant";
 
 function request(token: string, password: string) {
   return new NextRequest("http://localhost/api/auth/reset-password", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { cookie: anonCookie(), "content-type": "application/json" },
     body: JSON.stringify({ token, password }),
   });
 }
@@ -36,8 +40,8 @@ describe("POST /api/auth/reset-password", () => {
 
   it("actualiza la contraseña con un token válido y no usado", async () => {
     vi.mocked(prisma.passwordResetToken.findUnique).mockResolvedValue({
-      id: "token-1",
-      userId: "user-1",
+      id: "13af16a2-1866-46e9-86fe-14255668ab01",
+      userId: "d6d77053-92bc-4af6-8332-8bea8c4c6904",
       tokenHash: hashResetToken(VALID_TOKEN),
       expiresAt: new Date(Date.now() + 10 * 60_000),
       usedAt: null,
@@ -47,11 +51,11 @@ describe("POST /api/auth/reset-password", () => {
 
     expect(res.status).toBe(200);
     expect(prisma.user.update).toHaveBeenCalledWith({
-      where: { id: "user-1" },
-      data: expect.objectContaining({ failedLoginAttempts: 0, lockedUntil: null }),
+      where: { id: "d6d77053-92bc-4af6-8332-8bea8c4c6904" },
+      data: { passwordHash: expect.any(String) },
     });
     expect(prisma.passwordResetToken.update).toHaveBeenCalledWith({
-      where: { id: "token-1" },
+      where: { id: "13af16a2-1866-46e9-86fe-14255668ab01" },
       data: expect.objectContaining({ usedAt: expect.any(Date) }),
     });
   });
@@ -67,8 +71,8 @@ describe("POST /api/auth/reset-password", () => {
 
   it("rechaza un token ya usado", async () => {
     vi.mocked(prisma.passwordResetToken.findUnique).mockResolvedValue({
-      id: "token-1",
-      userId: "user-1",
+      id: "13af16a2-1866-46e9-86fe-14255668ab01",
+      userId: "d6d77053-92bc-4af6-8332-8bea8c4c6904",
       tokenHash: hashResetToken(VALID_TOKEN),
       expiresAt: new Date(Date.now() + 10 * 60_000),
       usedAt: new Date(),
@@ -82,8 +86,8 @@ describe("POST /api/auth/reset-password", () => {
 
   it("rechaza un token expirado", async () => {
     vi.mocked(prisma.passwordResetToken.findUnique).mockResolvedValue({
-      id: "token-1",
-      userId: "user-1",
+      id: "13af16a2-1866-46e9-86fe-14255668ab01",
+      userId: "d6d77053-92bc-4af6-8332-8bea8c4c6904",
       tokenHash: hashResetToken(VALID_TOKEN),
       expiresAt: new Date(Date.now() - 1000),
       usedAt: null,

@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { jsonError, parseJson, planError, withTenant } from "@/lib/api";
-import { auditData } from "@/lib/audit";
+import { recordAudit } from "@/lib/audit";
+import { maskEmail } from "@/lib/masking";
 import { sendInvitationEmail } from "@/lib/email";
 import { generateResetToken, hashResetToken, INVITATION_TTL_MS } from "@/lib/passwordReset";
 import { limitBlock, limitKindFor } from "@/lib/plan";
@@ -55,15 +56,13 @@ export const POST = withTenant(
         create: { organizationId, email, ...fresh },
         select: { id: true, email: true, role: true, expiresAt: true, createdAt: true },
       });
-      await tx.auditLog.create({
-        data: auditData({
-          organizationId,
-          actor: session,
-          action: "CREATE",
-          entity: "USER",
-          entityId: saved.id,
-          detail: { email, role, invitation: true },
-        }),
+      await recordAudit(tx, {
+        organizationId,
+        actor: session,
+        action: "CREATE",
+        entity: "USER",
+        entityId: saved.id,
+        detail: { invitationId: saved.id, email: maskEmail(email), role, invitation: true },
       });
       return saved;
     });

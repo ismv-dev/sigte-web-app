@@ -20,14 +20,14 @@ import { prisma } from "@/lib/prisma";
 import { PATCH } from "./route";
 import { ORG_A, ORG_B, auditedIn, onlyInOrg, params, tenantRequest } from "@/test/tenant";
 
-const pending = { id: "mbr-1", userId: "persona-1", user: { email: "persona@test.cl" } };
+const pending = { id: "35531548-e3e1-5e0d-ac17-ca45c398f9fc", userId: "5b1f7c2e-8a4d-4c1e-9f3a-2d6b8e0c4a71", user: { email: "persona@test.cl" } };
 
 async function answer(
   action: unknown,
   as: Parameters<typeof tenantRequest>[1] = { role: "ADMIN" }
 ) {
-  const req = await tenantRequest("/api/join-requests/mbr-1", as, { method: "PATCH", body: { action } });
-  return PATCH(req, params({ id: "mbr-1" }));
+  const req = await tenantRequest("/api/join-requests/35531548-e3e1-5e0d-ac17-ca45c398f9fc", as, { method: "PATCH", body: { action } });
+  return PATCH(req, params({ id: "35531548-e3e1-5e0d-ac17-ca45c398f9fc" }));
 }
 
 describe("PATCH /api/join-requests/[id]", () => {
@@ -40,14 +40,14 @@ describe("PATCH /api/join-requests/[id]", () => {
     const res = await answer("approve");
     expect(res.status).toBe(200);
     expect(prisma.membership.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: "mbr-1", organizationId: ORG_A, status: "PENDING" } })
+      expect.objectContaining({ where: { id: "35531548-e3e1-5e0d-ac17-ca45c398f9fc", organizationId: ORG_A, status: "PENDING" } })
     );
     expect(prisma.membership.update).toHaveBeenCalledWith({
-      where: { id: "mbr-1" },
+      where: { id: "35531548-e3e1-5e0d-ac17-ca45c398f9fc" },
       data: { status: "ACTIVE", active: true },
     });
     expect(prisma.notification.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ organizationId: ORG_A, userId: "persona-1" }),
+      data: expect.objectContaining({ organizationId: ORG_A, userId: "5b1f7c2e-8a4d-4c1e-9f3a-2d6b8e0c4a71" }),
     });
     expect(prisma.auditLog.create).toHaveBeenCalledWith(auditedIn(ORG_A, "CREATE", "USER"));
   });
@@ -56,7 +56,7 @@ describe("PATCH /api/join-requests/[id]", () => {
     const res = await answer("reject");
     expect(res.status).toBe(200);
     expect(prisma.membership.update).toHaveBeenCalledWith({
-      where: { id: "mbr-1" },
+      where: { id: "35531548-e3e1-5e0d-ac17-ca45c398f9fc" },
       data: { status: "REJECTED", active: false, credentialId: null },
     });
     expect(prisma.notification.create).not.toHaveBeenCalled();
@@ -64,10 +64,10 @@ describe("PATCH /api/join-requests/[id]", () => {
   });
 
   it("un ADMIN de otra organización no puede responder la solicitud", async () => {
-    const res = await answer("approve", { role: "ADMIN", sub: "admin-b", organizationId: ORG_B });
+    const res = await answer("approve", { role: "ADMIN", sub: "ab0ad969-64d9-5fe1-aa2a-7329a0ae4c88", organizationId: ORG_B });
     expect(res.status).toBe(404);
     expect(prisma.membership.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: "mbr-1", organizationId: ORG_B, status: "PENDING" } })
+      expect.objectContaining({ where: { id: "35531548-e3e1-5e0d-ac17-ca45c398f9fc", organizationId: ORG_B, status: "PENDING" } })
     );
     expect(prisma.membership.update).not.toHaveBeenCalled();
     expect(prisma.auditLog.create).not.toHaveBeenCalled();

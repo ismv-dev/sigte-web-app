@@ -3,8 +3,10 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  // Migraciones con el rol propietario (Fase 3: la app usa el rol restringido sigte_app).
+  directUrl = env("DIRECT_URL")
 }
 
 enum Role {
@@ -52,6 +54,7 @@ enum PlanFeature {
   REPORTS
   QR
   CREDENTIALS
+  LPR
 }
 
 enum AuditAction {
@@ -73,6 +76,7 @@ enum AuditEntity {
   INFRACTION
   PLAN
   EVENT
+  LPR_DEVICE
 }
 
 enum EventKind {
@@ -104,7 +108,7 @@ enum NotificationKind {
 }
 
 model Plan {
-  id          String        @id @default(cuid())
+  id          String        @id @default(uuid()) @db.Uuid
   code        String        @unique
   name        String
   maxUsers    Int?
@@ -119,21 +123,21 @@ model Plan {
 }
 
 model Organization {
-  id                  String             @id @default(cuid())
+  id                  String             @id @default(uuid()) @db.Uuid
   slug                String             @unique
   name                String
   displayName         String
   logoUrl             String?
   brandColor          String?
   status              OrganizationStatus @default(ACTIVE)
-  planId              String
+  planId              String             @db.Uuid
   plan                Plan               @relation(fields: [planId], references: [id])
   registrationForm    RegistrationForm   @default(BASIC)
   joinPolicy          JoinPolicy         @default(APPROVAL)
   vehicleApproval     Boolean            @default(true)
   credentialsEnabled  Boolean            @default(false)
   allowedEmailDomains String[]           @default([])
-  defaultBlockId      String?            @unique
+  defaultBlockId      String?            @unique @db.Uuid
   defaultBlock        ParkingBlock?      @relation("DefaultBlock", fields: [defaultBlockId], references: [id], onDelete: Restrict)
   createdAt           DateTime           @default(now())
   updatedAt           DateTime           @updatedAt
@@ -147,21 +151,22 @@ model Organization {
   infractions   Infraction[]
   notifications Notification[]
   auditLogs     AuditLog[]
+  lprDevices    LprDevice[]
 }
 
 model User {
-  id                  String    @id @default(cuid())
-  email               String    @unique
-  passwordHash        String
-  name                String
-  platformAdmin       Boolean   @default(false)
-  phone               String?
-  rut                 String?   @unique
-  lastOrganizationId  String?
-  failedLoginAttempts Int       @default(0)
-  lockedUntil         DateTime?
-  createdAt           DateTime  @default(now())
-  updatedAt           DateTime  @updatedAt
+  id                 String   @id @default(uuid()) @db.Uuid
+  email              String   @unique
+  passwordHash       String
+  name               String
+  platformAdmin      Boolean  @default(false)
+  phone              String?
+  // RUT cifrado (AES-256-GCM, AAD "user:<id>:rut") e índice ciego global (Fase 5).
+  rutCipher          String?
+  rutIndex           String?  @unique
+  lastOrganizationId String?  @db.Uuid
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
   memberships         Membership[]
   vehicles            Vehicle[]
@@ -178,8 +183,8 @@ model User {
 }
 
 model PasswordResetToken {
-  id        String    @id @default(cuid())
-  userId    String
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   tokenHash String    @unique
   expiresAt DateTime
@@ -190,10 +195,10 @@ model PasswordResetToken {
 }
 
 model Membership {
-  id                 String           @id @default(cuid())
-  userId             String
+  id                 String           @id @default(uuid()) @db.Uuid
+  userId             String           @db.Uuid
   user               User             @relation(fields: [userId], references: [id], onDelete: Cascade)
-  organizationId     String
+  organizationId     String           @db.Uuid
   organization       Organization     @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   role               Role
   status             MembershipStatus @default(ACTIVE)
@@ -214,13 +219,13 @@ model Membership {
 }
 
 model Invitation {
-  id             String       @id @default(cuid())
-  organizationId String
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   email          String
   role           Role         @default(USER)
   tokenHash      String       @unique
-  invitedById    String?
+  invitedById    String?      @db.Uuid
   invitedBy      User?        @relation(fields: [invitedById], references: [id], onDelete: SetNull)
   expiresAt      DateTime
   createdAt      DateTime     @default(now())
@@ -229,38 +234,49 @@ model Invitation {
 }
 
 model Vehicle {
-  id             String        @id @default(cuid())
-  organizationId String
-  organization   Organization  @relation(fields: [organizationId], references: [id])
-  plate          String
-  make           String?
-  model          String?
-  color          String?
-  authorized     Boolean       @default(true)
-  status         VehicleStatus @default(APPROVED)
-  ownerId        String
-  owner          User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
+  id               String        @id @default(uuid()) @db.Uuid
+  organizationId   String        @db.Uuid
+  organization     Organization  @relation(fields: [organizationId], references: [id])
+  // Patente cifrada (AAD "vehicle:<id>:plate") e índice ciego con ámbito de
+  // organización (Fase 5). activePlateIndex = plateIndex mientras el vehículo
+  // está activo y null al archivarlo: la unicidad solo rige entre activos (Fase 2).
+  plateCipher      String
+  plateIndex       String
+  activePlateIndex String?
+  make             String?
+  model            String?
+  color            String?
+  authorized       Boolean       @default(true)
+  status           VehicleStatus @default(APPROVED)
+  ownerId          String        @db.Uuid
+  owner            User          @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  // Borrado lógico (Fase 2): un vehículo con historial nunca se elimina físicamente
+  // fuera de la depuración (Fase 10).
+  archivedAt       DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
 
   accessLogs     AccessLog[]
   infractions    Infraction[]
-  currentBlockId String?
+  currentBlockId String?       @db.Uuid
   currentBlock   ParkingBlock? @relation(fields: [currentBlockId], references: [id])
 
-  @@unique([organizationId, plate])
+  @@unique([organizationId, activePlateIndex])
+  @@index([organizationId, plateIndex])
   @@index([ownerId])
   @@index([organizationId, status])
 }
 
 model ParkingBlock {
-  id             String       @id @default(cuid())
-  organizationId String
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
   organization   Organization @relation("OrganizationBlocks", fields: [organizationId], references: [id])
   name           String
   description    String?
   capacity       Int
   active         Boolean      @default(true)
+  // Borrado lógico (Fase 2, D10).
+  archivedAt     DateTime?
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
 
@@ -268,15 +284,16 @@ model ParkingBlock {
   vehicles    Vehicle[]
   accessLogs  AccessLog[]
   eventBlocks ParkingEventBlock[]
+  lprDevices  LprDevice[]
 
   @@unique([organizationId, name])
 }
 
 model ParkingEvent {
-  id             String        @id @default(cuid())
-  organizationId String
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String        @db.Uuid
   organization   Organization  @relation(fields: [organizationId], references: [id])
-  createdById    String?
+  createdById    String?       @db.Uuid
   createdBy      User?         @relation("CreatedEvents", fields: [createdById], references: [id], onDelete: SetNull)
   title          String
   description    String
@@ -298,9 +315,9 @@ model ParkingEvent {
 }
 
 model ParkingEventBlock {
-  eventId    String
+  eventId    String       @db.Uuid
   event      ParkingEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  blockId    String
+  blockId    String       @db.Uuid
   block      ParkingBlock @relation(fields: [blockId], references: [id], onDelete: Cascade)
   releasedAt DateTime?
 
@@ -321,25 +338,54 @@ enum AccessMethod {
 }
 
 model AccessLog {
-  id             String          @id @default(cuid())
-  organizationId String
+  id             String          @id @default(uuid()) @db.Uuid
+  organizationId String          @db.Uuid
   organization   Organization    @relation(fields: [organizationId], references: [id])
-  vehicleId      String
-  vehicle        Vehicle         @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
-  userId         String?
-  user           User?           @relation("UserAccess", fields: [userId], references: [id])
-  guardId        String?
-  guard          User?           @relation("GuardLogs", fields: [guardId], references: [id])
+  vehicleId      String          @db.Uuid
+  vehicle        Vehicle         @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+  userId         String?         @db.Uuid
+  user           User?           @relation("UserAccess", fields: [userId], references: [id], onDelete: Restrict)
+  guardId        String?         @db.Uuid
+  guard          User?           @relation("GuardLogs", fields: [guardId], references: [id], onDelete: Restrict)
   method         AccessMethod
   direction      AccessDirection
-  blockId        String?
-  block          ParkingBlock?   @relation(fields: [blockId], references: [id])
+  blockId        String?         @db.Uuid
+  block          ParkingBlock?   @relation(fields: [blockId], references: [id], onDelete: Restrict)
   timestamp      DateTime        @default(now())
   authorized     Boolean         @default(true)
   note           String?
+  // Captura de una cámara LPR (Fase 9): sin guardia, con idempotencia por captura.
+  lprDeviceId    String?         @db.Uuid
+  lprDevice      LprDevice?      @relation(fields: [lprDeviceId], references: [id], onDelete: Restrict)
+  lprCaptureId   String?
 
+  @@unique([lprDeviceId, lprCaptureId])
   @@index([organizationId, timestamp])
   @@index([vehicleId])
+}
+
+// Cámara LPR de una portería (Fase 9, D4). Se autentica con una clave propia de
+// 256 bits (`sigte_lpr_<prefijo>_<secreto>`): en la BD solo queda su SHA-256.
+model LprDevice {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String        @db.Uuid
+  organization   Organization  @relation(fields: [organizationId], references: [id])
+  name           String
+  gateLabel      String
+  blockId        String?       @db.Uuid
+  block          ParkingBlock? @relation(fields: [blockId], references: [id], onDelete: SetNull)
+  keyPrefix      String        @unique
+  keyHash        String
+  active         Boolean       @default(true)
+  // Último estado informado: las transiciones generan LPR_ONLINE / LPR_OFFLINE.
+  online         Boolean       @default(false)
+  lastSeenAt     DateTime?
+  lastLatencyMs  Int?
+  revokedAt      DateTime?
+  createdAt      DateTime      @default(now())
+  accessLogs     AccessLog[]
+
+  @@index([organizationId])
 }
 
 enum InfractionType {
@@ -360,23 +406,23 @@ enum InfractionStatus {
 }
 
 model Infraction {
-  id             String           @id @default(cuid())
-  organizationId String
+  id             String           @id @default(uuid()) @db.Uuid
+  organizationId String           @db.Uuid
   organization   Organization     @relation(fields: [organizationId], references: [id])
-  vehicleId      String
-  vehicle        Vehicle          @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
-  userId         String?
-  user           User?            @relation("UserInfractions", fields: [userId], references: [id])
-  guardId        String
-  guard          User             @relation("GuardInfractions", fields: [guardId], references: [id])
+  vehicleId      String           @db.Uuid
+  vehicle        Vehicle          @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+  userId         String?          @db.Uuid
+  user           User?            @relation("UserInfractions", fields: [userId], references: [id], onDelete: Restrict)
+  guardId        String           @db.Uuid
+  guard          User             @relation("GuardInfractions", fields: [guardId], references: [id], onDelete: Restrict)
   type           InfractionType
   description    String
   status         InfractionStatus @default(OPEN)
   createdAt      DateTime         @default(now())
   updatedAt      DateTime         @updatedAt
 
-  resolvedById String?
-  resolvedBy   User?     @relation("ResolvedInfractions", fields: [resolvedById], references: [id])
+  resolvedById String?   @db.Uuid
+  resolvedBy   User?     @relation("ResolvedInfractions", fields: [resolvedById], references: [id], onDelete: Restrict)
   resolvedAt   DateTime?
   resolution   String?
   evidenceUrl  String?
@@ -386,12 +432,12 @@ model Infraction {
 }
 
 model Notification {
-  id             String           @id @default(cuid())
-  organizationId String
+  id             String           @id @default(uuid()) @db.Uuid
+  organizationId String           @db.Uuid
   organization   Organization     @relation(fields: [organizationId], references: [id])
-  userId         String
+  userId         String           @db.Uuid
   user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
-  eventId        String?
+  eventId        String?          @db.Uuid
   event          ParkingEvent?    @relation(fields: [eventId], references: [id], onDelete: SetNull)
   kind           NotificationKind @default(SYSTEM)
   title          String
@@ -404,11 +450,11 @@ model Notification {
 }
 
 model AuditLog {
-  id             String        @id @default(cuid())
-  organizationId String?
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String?       @db.Uuid
   organization   Organization? @relation(fields: [organizationId], references: [id])
-  actorId        String?
-  actor          User?         @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  actorId        String?       @db.Uuid
+  actor          User?         @relation(fields: [actorId], references: [id], onDelete: Restrict)
   actorName      String
   action         AuditAction
   entity         AuditEntity
@@ -418,4 +464,94 @@ model AuditLog {
 
   @@index([organizationId, createdAt])
   @@index([createdAt])
+}
+
+// Cadena de auditoría global (Fase 3, RT-06 / RQ-04). Sin FK, para que ninguna
+// cascada la toque; append-only por triggers y por permisos del rol sigte_app.
+// Solo contiene UUID, enums, conteos, digests y referencias HMAC: no se depura.
+model SecurityAuditLog {
+  id             String   @id @default(uuid()) @db.Uuid
+  sequence       BigInt   @unique
+  organizationId String?  @db.Uuid
+  eventType      String
+  actorRef       String
+  subjectRef     String?  @db.Uuid
+  payload        Json
+  prevHash       String
+  hash           String   @unique
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, sequence])
+  @@index([subjectRef])
+  @@index([eventType, sequence])
+}
+
+// Eventos de seguridad (Fase 4, RQ-07). Sin datos personales: refs HMAC y códigos.
+enum SecurityEventType {
+  AUTH_FAILURE
+  CAPTCHA_REQUIRED
+  CAPTCHA_FAILED
+  CAPTCHA_PASSED
+  RATE_LIMITED
+  GLOBAL_CAPTCHA_ON
+  QR_INVALID
+  QR_EXPIRED
+  QR_REPLAY
+  RBAC_DENIED
+  TENANT_DENIED
+  LPR_KEY_INVALID
+  LPR_OFFLINE
+  LPR_ONLINE
+  PII_VIEW
+}
+
+enum SecuritySeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+model SecurityEvent {
+  id             String            @id @default(uuid()) @db.Uuid
+  type           SecurityEventType
+  severity       SecuritySeverity
+  organizationId String?           @db.Uuid
+  sessionRef     String?
+  actorRef       String?
+  // HMAC de la IP: solo forense, NUNCA para limitar la tasa (D2).
+  ipRef          String?
+  route          String
+  detail         Json?
+  createdAt      DateTime          @default(now())
+
+  @@index([organizationId, createdAt])
+  @@index([type, createdAt])
+  @@index([createdAt])
+}
+
+// Nonces de QR consumidos (Fase 6, RT-01 / RQ-05). El único sobre jti hace que
+// dos registros concurrentes con el mismo QR no puedan confirmarse ambos.
+model UsedNonce {
+  id             String   @id @default(uuid()) @db.Uuid
+  jti            String   @unique @db.Uuid
+  organizationId String   @db.Uuid
+  vehicleId      String   @db.Uuid
+  guardRef       String
+  expiresAt      DateTime
+  consumedAt     DateTime @default(now())
+
+  @@index([expiresAt])
+}
+
+// Contadores del limitador de tasa (Fase 8, RT-07). Todo el estado vive en
+// PostgreSQL: en serverless no hay memoria compartida entre instancias. Las
+// claves son referencias HMAC (sesión, cuenta), nunca la IP.
+model RateLimitCounter {
+  key         String   @id
+  windowStart DateTime
+  count       Int
+  updatedAt   DateTime @updatedAt
+
+  @@index([updatedAt])
 }

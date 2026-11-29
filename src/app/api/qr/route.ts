@@ -3,23 +3,28 @@ import QRCode from "qrcode";
 import { prisma } from "@/lib/prisma";
 import { jsonError, withTenant } from "@/lib/api";
 import { signQrToken } from "@/lib/qr";
+import { isUuid } from "@/lib/ids";
+import { readPlate } from "@/lib/pii";
 
 export const GET = withTenant(async (req, { session }) => {
   const url = new URL(req.url);
   const vehicleId = url.searchParams.get("vehicleId");
   if (!vehicleId) return jsonError(400, "vehicleId requerido");
+  if (!isUuid(vehicleId)) return jsonError(400, "Identificador inválido");
 
   const vehicle = await prisma.vehicle.findFirst({
-    where: { id: vehicleId, organizationId: session.organizationId },
+    where: { id: vehicleId, organizationId: session.organizationId, archivedAt: null },
   });
   if (!vehicle) return jsonError(404, "Vehículo no encontrado");
 
   if (session.role === "USER" && vehicle.ownerId !== session.sub)
     return jsonError(403, "No es tu vehículo");
 
-  const issuedAt = Date.now();
-  const expiresAt = issuedAt + 5 * 60_000;
-  const token = signQrToken(vehicle.id, issuedAt);
+  const { token, expiresAt } = await signQrToken({
+    vehicleId: vehicle.id,
+    organizationId: session.organizationId,
+    issuedBy: session.sub,
+  });
   const dataUrl = await QRCode.toDataURL(token, {
     margin: 1,
     width: 360,
@@ -29,8 +34,7 @@ export const GET = withTenant(async (req, { session }) => {
   return NextResponse.json({
     token,
     dataUrl,
-    vehicle: { id: vehicle.id, plate: vehicle.plate },
-    issuedAt,
-    expiresAt,
+    vehicle: { id: vehicle.id, plate: readPlate(vehicle) },
+    expiresAt: expiresAt.getTime(),
   });
-}, { feature: "QR" });
+}, { feature: "QR", rateLimit: "QR" });

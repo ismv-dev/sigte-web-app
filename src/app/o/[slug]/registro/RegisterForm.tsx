@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { RegistrationForm } from "@prisma/client";
 import { I } from "@/components/Icon";
+import { Turnstile, useCaptcha } from "@/components/Turnstile";
 import {
   EMPTY_PROFILE,
   ProfileFields,
@@ -38,6 +39,7 @@ export function RegisterForm({
   const [form, setForm] = useState(EMPTY);
   const [profile, setProfile] = useState<Profile>(EMPTY_PROFILE);
   const [error, setError] = useState<string | null>(null);
+  const captcha = useCaptcha();
   const [loading, setLoading] = useState(false);
 
   function set<K extends keyof typeof EMPTY>(key: K, value: string) {
@@ -64,10 +66,12 @@ export function RegisterForm({
           organizationSlug: slug,
           ...form,
           ...(academic ? profilePayload(userType, profile) : {}),
+          ...captcha.payload,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
+        captcha.observe(data);
         setError(data.issues?.[0]?.message ?? data.error ?? "No se pudo completar el registro");
         return;
       }
@@ -159,7 +163,8 @@ export function RegisterForm({
           </div>
         )}
 
-        <button className="btn primary block" type="submit" disabled={loading || !canSubmit}>
+        {captcha.required && <Turnstile key={captcha.key} action="register" onToken={captcha.onToken} />}
+        <button className="btn primary block" type="submit" disabled={loading || !canSubmit || (captcha.required && !captcha.token)}>
           <I name="userCheck" size={18} />{" "}
           {loading ? "Enviando…" : approval ? "Enviar solicitud" : "Crear mi cuenta"}
         </button>

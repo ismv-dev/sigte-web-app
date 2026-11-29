@@ -2,8 +2,10 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 
 vi.mock("@/lib/actor", () => ({ loadActor: vi.fn() }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", async () => {
+  const { mockPrismaWithAudit } = await import("@/test/prisma");
+  return {
+    prisma: mockPrismaWithAudit({
     membership: { count: vi.fn().mockResolvedValue(0) },
     vehicle: { count: vi.fn().mockResolvedValue(0), findMany: vi.fn().mockResolvedValue([]) },
     parkingBlock: { count: vi.fn().mockResolvedValue(0), findMany: vi.fn().mockResolvedValue([]) },
@@ -15,8 +17,9 @@ vi.mock("@/lib/prisma", () => ({
     infraction: { count: vi.fn().mockResolvedValue(0) },
     notification: { count: vi.fn().mockResolvedValue(0) },
     parkingEvent: { findMany: vi.fn().mockResolvedValue([]) },
-  },
-}));
+  }),
+  };
+});
 
 import { prisma } from "@/lib/prisma";
 import { GET } from "./route";
@@ -48,14 +51,14 @@ describe("GET /api/dashboard", () => {
   });
 
   it("las métricas de un USER se limitan a sus datos y su organización", async () => {
-    const res = await GET(await tenantRequest("/api/dashboard", { role: "USER", sub: "user-a" }), params({}));
+    const res = await GET(await tenantRequest("/api/dashboard", { role: "USER", sub: "ba513e5d-1619-4430-8d09-0b44b34598d5" }), params({}));
     expect((await res.json()).scope).toBe("user");
-    expect(prisma.vehicle.count).toHaveBeenCalledWith({ where: { organizationId: ORG_A, ownerId: "user-a" } });
+    expect(prisma.vehicle.count).toHaveBeenCalledWith({ where: { organizationId: ORG_A, ownerId: "ba513e5d-1619-4430-8d09-0b44b34598d5", archivedAt: null } });
     expect(prisma.infraction.count).toHaveBeenCalledWith({
-      where: { organizationId: ORG_A, userId: "user-a", status: "OPEN" },
+      where: { organizationId: ORG_A, userId: "ba513e5d-1619-4430-8d09-0b44b34598d5", status: "OPEN" },
     });
     expect(prisma.notification.count).toHaveBeenCalledWith({
-      where: { organizationId: ORG_A, userId: "user-a", read: false },
+      where: { organizationId: ORG_A, userId: "ba513e5d-1619-4430-8d09-0b44b34598d5", read: false },
     });
   });
 

@@ -4,6 +4,8 @@ import { withTenant } from "@/lib/api";
 import { loadBlockingEventsByBlock } from "@/lib/events";
 import { limitUsage } from "@/lib/plan";
 import { dayKey, hourOf, startOfDay } from "@/lib/time";
+import { readPlate } from "@/lib/pii";
+import { maskName } from "@/lib/masking";
 
 export const GET = withTenant(async (_req, { session }) => {
   const now = new Date();
@@ -14,7 +16,7 @@ export const GET = withTenant(async (_req, { session }) => {
 
   if (session.role === "USER") {
     const [vehicles, accessToday, openInfractions, unreadNotifs] = await Promise.all([
-      prisma.vehicle.count({ where: { organizationId, ownerId: session.sub } }),
+      prisma.vehicle.count({ where: { organizationId, ownerId: session.sub, archivedAt: null } }),
       prisma.accessLog.count({
         where: { organizationId, vehicle: { ownerId: session.sub }, timestamp: { gte: todayStart } },
       }),
@@ -46,9 +48,9 @@ export const GET = withTenant(async (_req, { session }) => {
     prisma.membership.count({ where: { organizationId, status: "ACTIVE", role: "USER" } }),
     prisma.membership.count({ where: { organizationId, status: "ACTIVE", role: "GUARD" } }),
     prisma.membership.count({ where: { organizationId, status: "ACTIVE", role: "ADMIN" } }),
-    prisma.vehicle.count({ where: { organizationId } }),
-    prisma.vehicle.count({ where: { organizationId, authorized: true } }),
-    prisma.parkingBlock.count({ where: { organizationId } }),
+    prisma.vehicle.count({ where: { organizationId, archivedAt: null } }),
+    prisma.vehicle.count({ where: { organizationId, authorized: true, archivedAt: null } }),
+    prisma.parkingBlock.count({ where: { organizationId, archivedAt: null } }),
     prisma.accessLog.count({ where: { organizationId } }),
     prisma.accessLog.count({ where: { organizationId, timestamp: { gte: todayStart } } }),
     prisma.vehicle.count({ where: { organizationId, currentBlockId: { not: null } } }),
@@ -59,7 +61,7 @@ export const GET = withTenant(async (_req, { session }) => {
       select: { timestamp: true, direction: true, method: true, authorized: true },
     }),
     prisma.parkingBlock.findMany({
-      where: { organizationId },
+      where: { organizationId, archivedAt: null },
       orderBy: { name: "asc" },
       include: { _count: { select: { vehicles: true } } },
     }),
@@ -127,13 +129,15 @@ export const GET = withTenant(async (_req, { session }) => {
   const topRows = topVehiclesRaw.length
     ? await prisma.vehicle.findMany({
         where: { organizationId, id: { in: topVehiclesRaw.map((r) => r.vehicleId) } },
-        select: { id: true, plate: true, owner: { select: { name: true } } },
+        select: { id: true, plateCipher: true, owner: { select: { name: true } } },
       })
     : [];
   const topById = new Map(topRows.map((v) => [v.id, v]));
   const topVehicles = topVehiclesRaw.map((row) => {
     const v = topById.get(row.vehicleId);
-    return { plate: v?.plate ?? "?", owner: v?.owner?.name ?? "—", count: row._count.vehicleId };
+    const plate = v ? readPlate(v) : "?";
+    const owner = v?.owner?.name ? (session.role === "ADMIN" ? v.owner.name : maskName(v.owner.name)) : "—";
+    return { plate, owner, count: row._count.vehicleId };
   });
 
   const plan =

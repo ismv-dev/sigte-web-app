@@ -4,7 +4,8 @@ import { prisma } from "@/lib/prisma";
 import { homePath, setSessionCookie } from "@/lib/auth";
 import { signToken } from "@/lib/jwt";
 import { jsonError, parseJson, planError, withAccount } from "@/lib/api";
-import { auditData } from "@/lib/audit";
+import { recordAudit } from "@/lib/audit";
+import { maskEmail } from "@/lib/masking";
 import { hashResetToken } from "@/lib/passwordReset";
 import { limitBlock, limitKindFor } from "@/lib/plan";
 
@@ -62,15 +63,13 @@ export const POST = withAccount(async (req, { account }) => {
       const state = { role, status: "ACTIVE" as const, active: true };
       if (current) await tx.membership.update({ where: { id: current.id }, data: state });
       else await tx.membership.create({ data: { userId: account.id, organizationId, ...state } });
-      await tx.auditLog.create({
-        data: auditData({
-          organizationId,
-          actor: { sub: account.id, name: account.name },
-          action: "CREATE",
-          entity: "USER",
-          entityId: account.id,
-          detail: { email: account.email, role, invitation: true },
-        }),
+      await recordAudit(tx, {
+        organizationId,
+        actor: { sub: account.id, name: account.name },
+        action: "CREATE",
+        entity: "USER",
+        entityId: account.id,
+        detail: { userId: account.id, email: maskEmail(account.email), role, invitation: true },
       });
     }
     await tx.invitation.delete({ where: { id: invitation.id } });
@@ -78,6 +77,6 @@ export const POST = withAccount(async (req, { account }) => {
   });
 
   const token = await signToken({ sub: account.id, email: account.email, role, name: account.name, organizationId });
-  await setSessionCookie(token);
+  await setSessionCookie(token, role);
   return NextResponse.json({ organizationId, home: homePath(role) });
-});
+}, { rateLimit: "AUTH" });
