@@ -1,0 +1,3 @@
+# Archivo temporal de prueba negativa CI/CD (RQ-09 / P-01) — NO FUSIONAR
+# Valor 100 % ficticio para validar que el job `secrets` (gitleaks) bloquea el PR.
+INTERNAL_API_SECRET="s9X4mK7pQ2vR8wL5nB3cF6hJ1dT0yZ9a"
