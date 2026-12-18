@@ -68,6 +68,11 @@ export async function consume(tier: Tier, sessionRef: string): Promise<{ allowed
   return { allowed: count <= limit, retryAfter, count };
 }
 
+/** Contador atómico en ventana fija (reutilizado para umbrales de alertas concurrentes). */
+export async function countWindow(key: string, windowMs: number): Promise<number> {
+  return (await increment(key, windowMs)).count;
+}
+
 /** Referencia de la cuenta (capa 2): HMAC del correo normalizado. */
 export function accountRefFor(email: string): string {
   return pseudonymRef("account", email.trim().toLowerCase());

@@ -9,6 +9,7 @@ import { checkAccessBlock } from "@/lib/access-rules";
 import { featureBlock } from "@/lib/plan";
 import { verifyQrToken } from "@/lib/qr";
 import { actorRef, sealAccess } from "@/lib/audit";
+import { countWindow } from "@/lib/rate-limit";
 import { maskedPlateOf, plateWhere, toVehicleJSON } from "@/lib/pii";
 import { maskName } from "@/lib/masking";
 import { securityEventFrom } from "@/lib/security-events";
@@ -231,10 +232,8 @@ async function qrReplay(req: NextRequest, session: TenantSession) {
     userId: session.sub,
     sessionRef: tenantSessionRef(session),
   });
-  // ≥ 5 reutilizaciones en 5 min desde la misma cuenta de guardia: aviso a los ADMIN.
-  const recent = await prisma.securityEvent.count({
-    where: { type: "QR_REPLAY", actorRef: actorRef(session.sub), createdAt: { gte: new Date(Date.now() - 5 * 60_000) } },
-  });
+  // ≥ 5 reutilizaciones en 5 min desde la misma cuenta de guardia: aviso atómico a los ADMIN.
+  const recent = await countWindow(`qr_replay:${actorRef(session.sub)}`, 5 * 60_000);
   if (recent === REPLAY_ALERT_THRESHOLD) {
     const admins = await prisma.membership.findMany({
       where: { organizationId: session.organizationId, role: "ADMIN", active: true },

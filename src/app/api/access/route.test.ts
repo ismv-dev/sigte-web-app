@@ -122,7 +122,9 @@ describe("POST /api/access con QR (Fase 6, RQ-05)", () => {
     vi.mocked(prisma.usedNonce.create).mockRejectedValueOnce(
       new Prisma.PrismaClientKnownRequestError("dup", { code: "P2002", clientVersion: "6" })
     );
-    vi.mocked(prisma.securityEvent.count).mockResolvedValueOnce(5);
+    vi.mocked(prisma.$queryRaw)
+      .mockResolvedValueOnce([{ count: 1, windowStart: new Date() }])
+      .mockResolvedValueOnce([{ count: 5, windowStart: new Date() }]);
     vi.mocked(prisma.membership.findMany).mockResolvedValueOnce([{ userId: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d" }] as never);
     const res = await post({ qrToken: await qrFor(), method: "QR", direction: "IN" });
     expect(res.status).toBe(409);
